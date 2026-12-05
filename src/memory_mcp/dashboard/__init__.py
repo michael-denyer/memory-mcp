@@ -29,7 +29,7 @@ def run_dashboard(
     uvicorn.run(
         "memory_mcp.dashboard.app:app",
         access_log=False,
-        host=host,
+        host="127.0.0.1" if host == "localhost" else host,
         port=port,
         reload=reload,
         log_level="info",

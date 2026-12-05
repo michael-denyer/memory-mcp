@@ -16,6 +16,7 @@ import numpy as np
 
 from memory_mcp.config import Settings, get_settings
 from memory_mcp.logging import get_logger
+from memory_mcp.models import content_hash
 
 log = get_logger("embeddings")
 
@@ -168,6 +169,7 @@ class SentenceTransformerProvider(BaseEmbeddingProvider):
         self._expected_dim = expected_dim
         self._device = device
         self._model = None
+        self._lock = threading.Lock()
 
     @property
     def dimension(self) -> int:
@@ -178,19 +180,21 @@ class SentenceTransformerProvider(BaseEmbeddingProvider):
         return f"sentence-transformers:{self._model_name}"
 
     def _get_model(self):
-        """Lazy-load the model."""
+        """Lazy-load the model safely across threads."""
         if self._model is None:
-            from sentence_transformers import SentenceTransformer
+            with self._lock:
+                if self._model is None:
+                    from sentence_transformers import SentenceTransformer
 
-            log.info("Loading embedding model: {}", self._model_name)
-            device_kwargs = {} if self._device is None else {"device": self._device}
-            model = SentenceTransformer(self._model_name, **device_kwargs)
-            actual_dim = model.get_embedding_dimension()
-            if actual_dim != self._expected_dim:
-                raise ValueError(
-                    f"Model dimension {actual_dim} differs from expected {self._expected_dim}"
-                )
-            self._model = model
+                    log.info("Loading embedding model: {}", self._model_name)
+                    device_kwargs = {} if self._device is None else {"device": self._device}
+                    model = SentenceTransformer(self._model_name, **device_kwargs)
+                    actual_dim = model.get_embedding_dimension()
+                    if actual_dim != self._expected_dim:
+                        raise ValueError(
+                            f"Model dimension {actual_dim} != expected {self._expected_dim}"
+                        )
+                    self._model = model
         return self._model
 
     def embed(self, text: str) -> np.ndarray:
@@ -250,7 +254,9 @@ class CachedEmbeddingProvider(BaseEmbeddingProvider):
         keys = [content_hash(text) for text in texts]
         with self._lock:
             results = {key: self._cache[key] for key in keys if key in self._cache}
-            missing = {key: text for key, text in zip(keys, texts) if key not in results}
+            missing = {
+                key: text for key, text in zip(keys, texts, strict=True) if key not in results
+            }
             if missing:
                 vectors = self._provider.embed_batch(list(missing.values()))
                 results.update(zip(missing, vectors, strict=True))
@@ -258,8 +264,10 @@ class CachedEmbeddingProvider(BaseEmbeddingProvider):
 
     def cache_stats(self) -> dict:
         """Return cache statistics."""
+        with self._lock:
+            size = len(self._cache)
         return {
-            "size": len(self._cache),
+            "size": size,
             "max_size": self._cache_size,
             "provider": self._provider.name,
         }
@@ -340,12 +348,20 @@ class EmbeddingEngine:
 # ========== Utilities ==========
 
 
-def content_hash(content: str) -> str:
-    """Generate SHA256 hash of content for O(1) exact lookup."""
-    return hashlib.sha256(content.encode()).hexdigest()
-
-
 @lru_cache(maxsize=1)
 def get_embedding_engine() -> EmbeddingEngine:
     """Get singleton embedding engine."""
     return EmbeddingEngine()
+
+
+__all__ = [
+    "BaseEmbeddingProvider",
+    "CachedEmbeddingProvider",
+    "EmbeddingEngine",
+    "EmbeddingProvider",
+    "MockEmbeddingProvider",
+    "SentenceTransformerProvider",
+    "content_hash",
+    "create_provider",
+    "get_embedding_engine",
+]
