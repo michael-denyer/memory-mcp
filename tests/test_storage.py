@@ -1812,8 +1812,8 @@ class TestAutoContradictionDetection:
         yield stor
         stor.close()
 
-    def test_auto_detect_creates_contradiction_link(self, storage_with_contradiction_detect):
-        """Storing very similar memory auto-creates contradiction link."""
+    def test_potential_conflicts_are_related(self, storage_with_contradiction_detect):
+        """Similarity alone cannot establish a contradiction."""
         storage = storage_with_contradiction_detect
 
         # Store first fact - shares words: database, uses, version
@@ -1828,12 +1828,8 @@ class TestAutoContradictionDetection:
             MemoryType.PROJECT,
         )
 
-        # Should have auto-created a contradiction relationship
-        related = storage.get_related(mid2, relation_type=RelationType.CONTRADICTS)
-        if len(related) > 0:
-            # Contradiction was detected
-            related_ids = [m.id for m, r in related]
-            assert mid1 in related_ids
+        assert not storage.get_related(mid2, relation_type=RelationType.CONTRADICTS)
+        assert mid1 in [m.id for m, _ in storage.get_related(mid2)]
 
     def test_auto_detect_disabled_creates_no_contradiction_links(self, tmp_path):
         """When disabled, no contradiction links are created."""
@@ -2485,19 +2481,15 @@ class TestSemanticDeduplication:
         memory = dedup_storage.get_memory(mid1)
         assert memory.access_count == 1  # Original + 1 merge
 
-    def test_very_similar_content_merges(self, dedup_storage):
-        """Very similar content should merge."""
+    def test_very_similar_content_survives(self, dedup_storage):
+        """Very similar text still represents a distinct record."""
         content1 = "The project uses Python 3.12"
         content2 = "This project uses Python 3.12"
 
         mid1, is_new1 = dedup_storage.store_memory(content1, MemoryType.PROJECT)
         mid2, is_new2 = dedup_storage.store_memory(content2, MemoryType.PROJECT)
 
-        # These should be similar enough to merge
-        assert is_new1 is True
-        # is_new2 depends on actual similarity - check if merged
-        if mid1 == mid2:
-            assert is_new2 is False
+        assert is_new1 and is_new2 and mid1 != mid2
 
     def test_different_content_stays_separate(self, dedup_storage):
         """Different content should create separate memories."""
@@ -2511,37 +2503,20 @@ class TestSemanticDeduplication:
         assert is_new2 is True
         assert mid1 != mid2
 
-    def test_longer_content_updates_existing(self, dedup_storage):
-        """When merging, longer content should update existing."""
-        short = "Use pytest for testing"
-        long = (
-            "Use pytest for testing. "
-            "It's the standard Python testing framework with great fixtures."
-        )
+    @pytest.mark.parametrize("other", ["4318", "4317 is forbidden", "43"])
+    def test_similar_facts_survive_even_at_identical_cosine(self, dedup_storage, other):
+        from unittest.mock import patch
 
-        mid1, _ = dedup_storage.store_memory(short, MemoryType.PROJECT)
-        mid2, _ = dedup_storage.store_memory(long, MemoryType.PROJECT)
-
-        # If they merged, mid2 == mid1 and content should be the longer one
-        if mid1 == mid2:
-            memory = dedup_storage.get_memory(mid1)
-            assert len(memory.content) == len(long)
-
-    def test_shorter_content_keeps_existing(self, dedup_storage):
-        """When merging, shorter content should keep existing."""
-        long = (
-            "Use pytest for testing. "
-            "It's the standard Python testing framework with great fixtures."
-        )
-        short = "Use pytest for testing"
-
-        mid1, _ = dedup_storage.store_memory(long, MemoryType.PROJECT)
-        mid2, _ = dedup_storage.store_memory(short, MemoryType.PROJECT)
-
-        # If they merged, content should still be the longer one
-        if mid1 == mid2:
-            memory = dedup_storage.get_memory(mid1)
-            assert len(memory.content) == len(long)
+        s = dedup_storage
+        text = "The production telemetry port is "
+        vector = s._embedding_engine.embed(text)
+        with patch.object(s._embedding_engine, "embed", return_value=vector):
+            first, _ = s.store_memory(text + "4317", MemoryType.PROJECT)
+            second, created = s.store_memory(text + other, MemoryType.PROJECT)
+        assert created and first != second
+        assert s.get_memory(first).content.endswith("4317")
+        assert s.get_memory(second).content.endswith(other)
+        assert not s.run_consolidation()["memories_deleted"]
 
     def test_tags_merged_on_dedup(self, dedup_storage):
         """Tags should be merged when deduplicating."""
@@ -2858,6 +2833,8 @@ class TestMemoryConsolidation:
         """Storage with consolidation settings."""
         settings = Settings(
             db_path=tmp_path / "consolidation.db",
+            auto_link_enabled=False,
+            auto_detect_contradictions=False,
             consolidation_threshold=0.85,
             consolidation_min_cluster_size=2,
             semantic_dedup_enabled=False,  # Disable so we can create similar memories
@@ -2922,7 +2899,6 @@ class TestMemoryConsolidation:
 
     def test_consolidate_cluster_merges_tags(self, consolidation_storage):
         """consolidate_cluster combines tags from all members."""
-        from memory_mcp.storage import ConsolidationCluster
 
         mid1, _ = consolidation_storage.store_memory(
             content="Memory with tag A",
@@ -2935,15 +2911,10 @@ class TestMemoryConsolidation:
             tags=["tag_b"],
         )
 
-        # Create cluster manually
-        cluster = ConsolidationCluster(
-            representative_id=mid1,
-            member_ids=[mid1, mid2],
-            avg_similarity=0.9,
-            total_access_count=2,
-            combined_tags=["tag_a", "tag_b"],
-        )
-
+        # Model two historical exact rows with different keys.
+        with consolidation_storage.transaction() as conn:
+            conn.execute("UPDATE memories SET content=? WHERE id=?", ("Memory with tag A", mid2))
+        (cluster,) = consolidation_storage.find_consolidation_clusters()
         result = consolidation_storage.consolidate_cluster(cluster)
 
         assert result["success"]

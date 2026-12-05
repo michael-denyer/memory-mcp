@@ -1183,7 +1183,7 @@ class TestPR1RetrievalAndFeedbackFixes:
         assert b1 not in visible_a
         assert b2 not in visible_a
 
-    def test_auto_contradiction_ignores_elaboration_but_flags_conflict(self, tmp_path):
+    def test_potential_conflict_is_related_for_review(self, tmp_path):
         """Elaborating on a fact must not create a CONTRADICTS edge; conflicting facts do."""
         settings = Settings(
             db_path=tmp_path / "contra.db",
@@ -1210,8 +1210,7 @@ class TestPR1RetrievalAndFeedbackFixes:
             )
 
             conflict_ids = [
-                m.id
-                for m, _ in stor.get_related(m_conflict, relation_type=RelationType.CONTRADICTS)
+                m.id for m, _ in stor.get_related(m_conflict, relation_type=RelationType.RELATES_TO)
             ]
             assert m1 in conflict_ids
         finally:
@@ -1244,7 +1243,7 @@ class TestPR1RetrievalAndFeedbackFixes:
             assert stor.get_memory(pinned) is not None
             assert stor.get_memory(other_proj) is not None
 
-            # Same-project unpinned pair should merge and repoint relationships
+            # Similar text must survive along with its original relationships
             m_keep, _ = stor.store_memory(
                 "Cache invalidation uses Redis pubsub channel", MemoryType.PROJECT, project_id="p1"
             )
@@ -1258,10 +1257,10 @@ class TestPR1RetrievalAndFeedbackFixes:
             stor.link_memories(m_drop, m_ext, RelationType.DEPENDS_ON)
 
             res = stor.run_consolidation()
-            assert res["memories_deleted"] == 1
-            assert stor.get_memory(m_drop) is None
+            assert res["memories_deleted"] == 0
+            assert stor.get_memory(m_drop) is not None
             related_ids = [
-                m.id for m, _ in stor.get_related(m_keep, relation_type=RelationType.DEPENDS_ON)
+                m.id for m, _ in stor.get_related(m_drop, relation_type=RelationType.DEPENDS_ON)
             ]
             assert m_ext in related_ids
         finally:

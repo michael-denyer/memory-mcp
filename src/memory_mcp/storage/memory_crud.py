@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sqlite3
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
@@ -17,10 +16,9 @@ from memory_mcp.models import (
     MemoryType,
     PromotionSource,
     RelationType,
-    content_hash,
 )
 from memory_mcp.redaction import redact_secrets
-from memory_mcp.scope import Scope
+from memory_mcp.scope import Scope, memory_key
 from memory_mcp.scoring import ensure_utc, utc_now
 
 if TYPE_CHECKING:
@@ -29,85 +27,9 @@ if TYPE_CHECKING:
 log = get_logger("storage.memory_crud")
 
 
-_NEGATION_RE = re.compile(
-    r"\b(?:not|never|don't|dont|doesn't|doesnt|cannot|can't|cant|avoid|disabled|"
-    r"disable|deprecated|false|no longer|instead of|replaced|removed)\b",
-    re.IGNORECASE,
-)
-_NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)*\b")
-_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "into",
-        "have",
-        "has",
-        "are",
-        "was",
-        "were",
-        "will",
-        "can",
-        "use",
-        "uses",
-        "using",
-        "used",
-        "all",
-        "any",
-        "only",
-        "also",
-        "but",
-        "our",
-        "its",
-        "per",
-    }
-)
-
-
-def _looks_like_contradiction(text_a: str, text_b: str) -> bool:
-    """Return True when two high-similarity memories show a conflict signal.
-
-    Distinguishes genuine contradictions from elaborations that merely add
-    detail to an existing fact:
-    - Negation/polarity asymmetry (one negates or forbids, the other doesn't)
-    - Mutually differing numbers/versions (e.g. "PostgreSQL 14" vs "MySQL 8")
-    - Symmetric term substitution (both sides introduce distinct non-stopword
-      terms, rather than one side being a superset elaboration of the other)
-    """
-    neg_a = bool(_NEGATION_RE.search(text_a))
-    neg_b = bool(_NEGATION_RE.search(text_b))
-    if neg_a != neg_b:
-        return True
-
-    nums_a = set(_NUMBER_RE.findall(text_a))
-    nums_b = set(_NUMBER_RE.findall(text_b))
-    if nums_a and nums_b and nums_a != nums_b and not (nums_a <= nums_b or nums_b <= nums_a):
-        return True
-
-    tokens_a = {
-        tok
-        for raw in re.findall(r"[a-zA-Z0-9_./:-]{2,}", text_a.lower())
-        if len(tok := raw.strip(".:-/")) >= 2 and tok not in _STOPWORDS
-    }
-    tokens_b = {
-        tok
-        for raw in re.findall(r"[a-zA-Z0-9_./:-]{2,}", text_b.lower())
-        if len(tok := raw.strip(".:-/")) >= 2 and tok not in _STOPWORDS
-    }
-    only_a = tokens_a - tokens_b
-    only_b = tokens_b - tokens_a
-    # Pure elaboration (one side adds detail without replacing terms) is not a contradiction.
-    if not only_a or not only_b:
-        return False
-
-    # Require symmetric substitution on a shared topic frame (at least 2 shared terms)
-    # and a compact diff (typical of "uses X" vs "uses Y").
-    shared = tokens_a & tokens_b
-    return len(shared) >= 2 and len(only_a) <= 4 and len(only_b) <= 4
+class Admission(NamedTuple):
+    memory_id: int
+    is_new: bool
 
 
 class ValidationError(ValueError):
@@ -150,320 +72,56 @@ class MemoryCrudMixin:
             )
         return normalized
 
-    def _find_semantic_duplicate(
+    def _link_neighbors(
         self,
         conn: sqlite3.Connection,
-        embedding: np.ndarray,
-        threshold: float,
-        project_id: str | None = None,
-    ) -> tuple[int, float] | None:
-        """Find the most similar existing memory above threshold.
-
-        Args:
-            conn: Database connection
-            embedding: Embedding of new content
-            threshold: Minimum similarity to consider a duplicate
-            project_id: Project ID for project-scoped dedup (None = global)
-
-        Returns:
-            Tuple of (memory_id, similarity) if found, None otherwise.
-        """
-        # Project-scoped dedup when project awareness is enabled
-        if self.settings.project_awareness_enabled and project_id:
-            row = conn.execute(
-                """
-                SELECT m.id, vec_distance_cosine(v.embedding, ?) as distance
-                FROM memory_vectors v
-                JOIN memories m ON m.id = v.rowid
-                WHERE m.project_id = ?
-                ORDER BY distance ASC
-                LIMIT 1
-                """,
-                (embedding.tobytes(), project_id),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                """
-                SELECT m.id, vec_distance_cosine(v.embedding, ?) as distance
-                FROM memory_vectors v
-                JOIN memories m ON m.id = v.rowid
-                ORDER BY distance ASC
-                LIMIT 1
-                """,
-                (embedding.tobytes(),),
-            ).fetchone()
-
-        if row is None:
-            return None
-
-        similarity = 1 - row["distance"]
-        if similarity >= threshold:
-            return row["id"], similarity
-        return None
-
-    def _find_related_memories(
-        self,
-        conn: sqlite3.Connection,
-        embedding: np.ndarray,
         memory_id: int,
-        threshold: float,
-        max_results: int,
-        project_id: str | None = None,
-    ) -> list[tuple[int, float]]:
-        """Find semantically related memories for auto-linking.
-
-        Args:
-            conn: Database connection
-            embedding: Embedding of the new memory
-            memory_id: ID of the new memory (to exclude from results)
-            threshold: Minimum similarity to consider related
-            max_results: Maximum number of related memories to return
-            project_id: Project ID for project-scoped search
-
-        Returns:
-            List of (memory_id, similarity) tuples, sorted by similarity desc.
-        """
-        # Project-scoped search when enabled
-        if self.settings.project_awareness_enabled and project_id:
-            rows = conn.execute(
-                """
-                SELECT m.id, vec_distance_cosine(v.embedding, ?) as distance
-                FROM memory_vectors v
-                JOIN memories m ON m.id = v.rowid
-                WHERE m.id != ? AND m.project_id = ?
-                ORDER BY distance ASC
-                LIMIT ?
-                """,
-                (embedding.tobytes(), memory_id, project_id, max_results * 2),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """
-                SELECT m.id, vec_distance_cosine(v.embedding, ?) as distance
-                FROM memory_vectors v
-                JOIN memories m ON m.id = v.rowid
-                WHERE m.id != ?
-                ORDER BY distance ASC
-                LIMIT ?
-                """,
-                (embedding.tobytes(), memory_id, max_results * 2),
-            ).fetchall()
-
-        # Filter by threshold and limit
-        results = []
+        embedding: np.ndarray,
+        project_id: str | None,
+    ) -> None:
+        """Similarity is evidence of a relationship, never of identity or contradiction."""
+        thresholds = []
+        if self.settings.auto_link_enabled:
+            thresholds.append(self.settings.auto_link_threshold)
+        if self.settings.semantic_dedup_enabled:
+            thresholds.append(self.settings.semantic_dedup_threshold)
+        if self.settings.auto_detect_contradictions:
+            thresholds.append(self.settings.contradiction_threshold)
+        if not thresholds or self.settings.auto_link_max < 1:
+            return
+        rows = conn.execute(
+            """SELECT m.id, vec_distance_cosine(v.embedding, ?) AS distance
+               FROM memory_vectors v JOIN memories m ON m.id=v.rowid
+               WHERE m.project_id IS ? AND m.id != ?
+               ORDER BY distance, m.id LIMIT ?""",
+            (embedding.tobytes(), project_id, memory_id, self.settings.auto_link_max),
+        )
         for row in rows:
-            similarity = 1 - row["distance"]
-            if similarity >= threshold:
-                results.append((row["id"], similarity))
-                if len(results) >= max_results:
-                    break
-
-        return results
-
-    def _auto_link_related(
-        self,
-        conn: sqlite3.Connection,
-        memory_id: int,
-        embedding: np.ndarray,
-        project_id: str | None = None,
-    ) -> int:
-        """Auto-link a new memory to semantically related existing memories.
-
-        Creates 'relates_to' relationships to similar memories. This builds
-        the knowledge graph automatically without user intervention.
-
-        Returns:
-            Number of links created.
-        """
-        if not self.settings.auto_link_enabled:
-            return 0
-
-        related = self._find_related_memories(
-            conn,
-            embedding,
-            memory_id,
-            self.settings.auto_link_threshold,
-            self.settings.auto_link_max,
-            project_id,
-        )
-
-        links_created = 0
-        for related_id, similarity in related:
-            try:
+            distance = row["distance"]
+            if distance is not None and 1 - distance >= min(thresholds):
                 conn.execute(
-                    """
-                    INSERT INTO memory_relationships
-                        (from_memory_id, to_memory_id, relation_type)
-                    VALUES (?, ?, ?)
-                    """,
-                    (memory_id, related_id, RelationType.RELATES_TO.value),
+                    """INSERT OR IGNORE INTO memory_relationships
+                       (from_memory_id, to_memory_id, relation_type) VALUES (?, ?, ?)""",
+                    (memory_id, row["id"], RelationType.RELATES_TO.value),
                 )
-                links_created += 1
-                log.debug(
-                    "Auto-linked {} -> {} (similarity={:.2f})",
-                    memory_id,
-                    related_id,
-                    similarity,
-                )
-            except sqlite3.IntegrityError:
-                # Already linked
-                pass
 
-        if links_created > 0:
-            log.info("Auto-linked memory {} to {} related memories", memory_id, links_created)
-
-        return links_created
-
-    def _compute_content_hash(self, content: str, project_id: str | None) -> str:
-        """Compute project-scoped content hash when project awareness is enabled."""
-        if self.settings.project_awareness_enabled and project_id:
-            return content_hash(f"{project_id}:{content}")
-        return content_hash(content)
-
-    def _detect_contradictions(
-        self,
-        conn: sqlite3.Connection,
-        memory_id: int,
-        content: str,
-        embedding: np.ndarray,
-        project_id: str | None = None,
-    ) -> list[tuple[int, float]]:
-        """Detect potential contradictions with existing memories.
-
-        Finds very similar memories (same topic) and filters with a conflict
-        heuristic so elaborations are not misclassified as contradictions.
-
-        Returns:
-            List of (memory_id, similarity) tuples for potential contradictions.
-        """
-        if not self.settings.auto_detect_contradictions:
-            return []
-
-        threshold = self.settings.contradiction_threshold
-        raw_candidates = self._find_related_memories(
-            conn, embedding, memory_id, threshold, max_results=5, project_id=project_id
-        )
-        if not raw_candidates:
-            return []
-
-        candidates: list[tuple[int, float]] = []
-        for candidate_id, similarity in raw_candidates:
-            row = conn.execute(
-                "SELECT content FROM memories WHERE id = ?", (candidate_id,)
-            ).fetchone()
-            if row and _looks_like_contradiction(content, row["content"]):
-                candidates.append((candidate_id, similarity))
-
-        if candidates:
-            log.info(
-                "Detected {} potential contradiction(s) for memory {}",
-                len(candidates),
-                memory_id,
-            )
-            for candidate_id, similarity in candidates:
-                try:
-                    conn.execute(
-                        """
-                        INSERT INTO memory_relationships
-                            (from_memory_id, to_memory_id, relation_type)
-                        VALUES (?, ?, ?)
-                        """,
-                        (memory_id, candidate_id, RelationType.CONTRADICTS.value),
-                    )
-                    log.debug(
-                        "Marked potential contradiction: {} <-> {} (similarity={:.2f})",
-                        memory_id,
-                        candidate_id,
-                        similarity,
-                    )
-                except sqlite3.IntegrityError:
-                    pass
-
-        return candidates
-
-    def _get_memory_by_id(
-        self,
-        conn: sqlite3.Connection,
-        memory_id: int,
-    ) -> Memory | None:
-        """Get a memory by ID using an existing connection."""
-        row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+    @staticmethod
+    def _repeat(conn: sqlite3.Connection, key: str, tags: list[str]) -> Admission | None:
+        row = conn.execute(
+            """UPDATE memories SET access_count=access_count+1,
+               last_accessed_at=CURRENT_TIMESTAMP WHERE id=(
+                 SELECT id FROM memories WHERE content_hash=? OR content_hash GLOB ?
+                 ORDER BY id LIMIT 1
+               ) RETURNING id""",
+            (key, key + ":*"),
+        ).fetchone()
         if row is None:
             return None
-        return self._row_to_memory(row, conn)
-
-    def _merge_with_existing(
-        self,
-        conn: sqlite3.Connection,
-        new_content: str,
-        existing: Memory,
-        new_tags: list[str],
-        similarity: float,
-    ) -> tuple[int, bool]:
-        """Merge new content with an existing similar memory.
-
-        Strategy:
-        - If new content is longer/richer: update content and embedding
-        - Always merge tags
-        - Increment access count
-
-        Returns:
-            Tuple of (memory_id, False) - False because not a new memory.
-        """
-        new_is_longer = len(new_content) > len(existing.content)
-
-        if new_is_longer:
-            # New content is richer - update content and embedding
-            new_embedding = self._embedding_engine.embed(new_content)
-            new_hash = self._compute_content_hash(new_content, existing.project_id)
-            conn.execute(
-                """
-                UPDATE memories
-                SET content = ?,
-                    content_hash = ?,
-                    access_count = access_count + 1,
-                    last_accessed_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (new_content, new_hash, existing.id),
-            )
-            conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (existing.id,))
-            conn.execute(
-                "INSERT INTO memory_vectors (rowid, embedding) VALUES (?, ?)",
-                (existing.id, new_embedding.tobytes()),
-            )
-            log.info(
-                "Merged memory #{}: updated content (similarity={:.2f}, {} -> {} chars)",
-                existing.id,
-                similarity,
-                len(existing.content),
-                len(new_content),
-            )
-        else:
-            # Existing content is richer - just increment access
-            conn.execute(
-                """
-                UPDATE memories
-                SET access_count = access_count + 1,
-                    last_accessed_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (existing.id,),
-            )
-            log.info(
-                "Merged memory #{}: kept existing content (similarity={:.2f})",
-                existing.id,
-                similarity,
-            )
-
-        # Merge tags
-        if new_tags:
-            conn.executemany(
-                "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
-                [(existing.id, tag) for tag in new_tags],
-            )
-
-        return existing.id, False
+        conn.executemany(
+            "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+            [(row[0], tag) for tag in tags],
+        )
+        return Admission(row[0], False)
 
     def store_memory(
         self,
@@ -476,7 +134,7 @@ class MemoryCrudMixin:
         session_id: str | None = None,
         project_id: str | None = None,
         category: str | None = None,
-    ) -> tuple[int, bool]:
+    ) -> Admission:
         """Store a new memory with embedding.
 
         Args:
@@ -508,7 +166,11 @@ class MemoryCrudMixin:
         if self.settings.redact_secrets:
             content = redact_secrets(content)
 
-        hash_val = self._compute_content_hash(content, project_id)
+        hash_val = memory_key(project_id, content)
+        with self.transaction() as conn:
+            repeat = self._repeat(conn, hash_val, tags)
+            if repeat:
+                return repeat
 
         # Trust score based on source type
         if source == MemorySource.MANUAL:
@@ -554,66 +216,12 @@ class MemoryCrudMixin:
                 log.debug("Auto-inferred category '{}' from content", category)
 
         with self.transaction() as conn:
-            # Check if memory already exists (project-scoped when filtering enabled)
-            if self.settings.project_awareness_enabled and project_id:
-                # Project-scoped dedup: same content in different projects = different memories
-                existing = conn.execute(
-                    "SELECT id FROM memories WHERE content_hash = ? AND project_id = ?",
-                    (hash_val, project_id),
-                ).fetchone()
-            else:
-                # Global dedup: same content anywhere = same memory
-                existing = conn.execute(
-                    "SELECT id FROM memories WHERE content_hash = ?", (hash_val,)
-                ).fetchone()
+            # Another writer may have admitted the same fact during inference.
+            repeat = self._repeat(conn, hash_val, tags)
+            if repeat:
+                return repeat
 
-            if existing:
-                # Update existing memory - merge tags, increment access
-                memory_id = existing[0]
-                conn.execute(
-                    """
-                    UPDATE memories
-                    SET access_count = access_count + 1,
-                        last_accessed_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    """,
-                    (memory_id,),
-                )
-
-                # Merge new tags (INSERT OR IGNORE handles duplicates)
-                if tags:
-                    conn.executemany(
-                        "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
-                        [(memory_id, tag) for tag in tags],
-                    )
-                    log.debug(
-                        "Updated existing memory id={} (merged {} tags)",
-                        memory_id,
-                        len(tags),
-                    )
-                else:
-                    log.debug("Updated existing memory id={}", memory_id)
-
-                return memory_id, False
-
-            # Embedding already computed above for ML classification
-            # Now use it for semantic deduplication
-            if self.settings.semantic_dedup_enabled:
-                similar = self._find_semantic_duplicate(
-                    conn, embedding, self.settings.semantic_dedup_threshold, project_id
-                )
-                if similar:
-                    existing_id, similarity = similar
-                    existing_memory = self._get_memory_by_id(conn, existing_id)
-                    if existing_memory:
-                        return self._merge_with_existing(
-                            conn, content, existing_memory, tags, similarity
-                        )
-
-            # No duplicate found - insert new memory
-            extracted_at = (
-                utc_now().strftime("%Y-%m-%d %H:%M:%S") if source == MemorySource.MINED else None
-            )
+            extracted_at = utc_now().isoformat() if source == MemorySource.MINED else None
             cursor = conn.execute(
                 """
                 INSERT INTO memories (
@@ -668,24 +276,8 @@ class MemoryCrudMixin:
                 )
 
             # Auto-link to related memories (builds knowledge graph automatically)
-            links_created = self._auto_link_related(conn, memory_id, embedding, project_id)
-
-            # Detect potential contradictions
-            contradictions = self._detect_contradictions(
-                conn, memory_id, content, embedding, project_id
-            )
-
-            log.info(
-                "Stored new memory id={} type={} trust={} project={} links={} contradictions={}",
-                memory_id,
-                memory_type.value,
-                trust_score,
-                project_id,
-                links_created,
-                len(contradictions),
-            )
-
-            return memory_id, True
+            self._link_neighbors(conn, memory_id, embedding, project_id)
+            return Admission(memory_id, True)
 
     def _compute_hot_score(self, access_count: int, last_accessed_at: datetime | None) -> float:
         """Compute hot cache score for LRU ranking.
@@ -880,7 +472,7 @@ class MemoryCrudMixin:
             self._validate_content(new_content)
             if self.settings.redact_secrets:
                 new_content = redact_secrets(new_content)
-            new_hash = self._compute_content_hash(new_content, existing.project_id)
+            new_hash = memory_key(existing.project_id, new_content)
             new_embedding = self._embedding_engine.embed(new_content)
 
         validated_tags = self._validate_tags(tags) if tags is not None else None
@@ -888,8 +480,9 @@ class MemoryCrudMixin:
         with self.transaction() as conn:
             if new_hash is not None:
                 conflict = conn.execute(
-                    "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
-                    (new_hash, memory_id),
+                    "SELECT id FROM memories "
+                    "WHERE (content_hash = ? OR content_hash GLOB ?) AND id != ?",
+                    (new_hash, new_hash + ":*", memory_id),
                 ).fetchone()
                 if conflict is not None:
                     raise ValidationError(f"Content duplicates existing memory #{conflict['id']}")

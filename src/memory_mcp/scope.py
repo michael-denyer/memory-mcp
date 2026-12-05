@@ -1,5 +1,6 @@
 """Visibility rules shared by vector, keyword, cache and graph reads."""
 
+import hashlib
 from dataclasses import dataclass
 
 from memory_mcp.models import Memory, MemoryType
@@ -42,3 +43,11 @@ class Scope:
 
 
 ALL_PROJECTS = Scope()
+
+
+def memory_key(owner: str | None, content: str) -> str:
+    """Preserve global hashes and give scoped hashes a disjoint namespace."""
+    if owner is None:
+        return hashlib.sha256(content.encode()).hexdigest()
+    payload = f"{len(owner)}:{owner}{content}"
+    return "p:" + hashlib.sha256(payload.encode()).hexdigest()

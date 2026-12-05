@@ -12,7 +12,7 @@ from memory_mcp.logging import get_logger
 log = get_logger("migrations")
 
 # Current schema version - increment when making breaking changes
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 SCHEMA = """
 -- Schema version tracking
@@ -474,6 +474,40 @@ def migrate_v15_to_v16(conn: sqlite3.Connection) -> None:
 # ========== Migration Runner ==========
 
 
+def migrate_memory_identity(conn: sqlite3.Connection) -> None:
+    """Re-key legacy rows, preserving every ID even for preexisting duplicates."""
+    from memory_mcp.project import _normalize_git_url
+    from memory_mcp.scope import memory_key
+
+    owners = conn.execute("""
+        SELECT project_id FROM memories UNION SELECT project_id FROM injection_log
+        UNION SELECT id FROM projects
+    """).fetchall()
+    for (old,) in owners:
+        if not old or ("@" not in old.split("/")[0] and "?" not in old and "#" not in old):
+            continue
+        clean = _normalize_git_url("https://" + old)
+        if not clean or clean == old:
+            continue
+        conn.execute("UPDATE memories SET project_id=? WHERE project_id=?", (clean, old))
+        conn.execute("UPDATE injection_log SET project_id=? WHERE project_id=?", (clean, old))
+        conn.execute("UPDATE OR IGNORE projects SET id=? WHERE id=?", (clean, old))
+        conn.execute("DELETE FROM projects WHERE id=?", (old,))
+
+    # Release all old unique keys before assigning any replacement.
+    conn.execute("UPDATE memories SET content_hash=NULL WHERE content_hash IS NOT NULL")
+    seen: set[str] = set()
+    for mid, owner, content in conn.execute(
+        "SELECT id, project_id, content FROM memories ORDER BY id"
+    ):
+        key = memory_key(owner, content)
+        if key in seen:
+            log.warning("Preserving duplicate memory ID {} during re-keying", mid)
+            key = f"{key}:{mid}"
+        seen.add(key)
+        conn.execute("UPDATE memories SET content_hash=? WHERE id=?", (key, mid))
+
+
 def run_migrations(conn: sqlite3.Connection, from_version: int, settings: Settings) -> None:
     """Run schema migrations from from_version to SCHEMA_VERSION."""
     if from_version < 2:
@@ -502,6 +536,8 @@ def run_migrations(conn: sqlite3.Connection, from_version: int, settings: Settin
         migrate_v14_to_v15(conn)
     if from_version < 16:
         migrate_v15_to_v16(conn)
+    if from_version < 20:
+        migrate_memory_identity(conn)
 
 
 def check_schema_version(conn: sqlite3.Connection) -> None:
