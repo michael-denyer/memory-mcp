@@ -330,10 +330,9 @@ async def api_search(
 
     if query.strip():
         # Semantic search
-        mem_types = [mem_type] if mem_type else None
-        results = s.recall(query, limit=limit, memory_types=mem_types, project_id=project_filter)
-        memories = results.memories
-        total = len(memories)
+        memories, total = s.search_page(
+            query, s.list_scope(project_filter, mem_type), limit, offset
+        )
     else:
         # List with filter
         memories = s.list_memories(

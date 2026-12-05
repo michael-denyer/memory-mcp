@@ -9,7 +9,7 @@ from typing import Iterator
 import sqlite_vec
 
 from memory_mcp.config import Settings, ensure_data_dir, get_settings
-from memory_mcp.embeddings import EmbeddingEngine
+from memory_mcp.embeddings import EmbeddingEngine, EmbeddingProvider
 from memory_mcp.logging import get_logger
 from memory_mcp.migrations import (
     SCHEMA,
@@ -72,23 +72,26 @@ class Storage(
     - InjectionTrackingMixin: Track hot cache injections
     """
 
-    def __init__(self, settings: Settings | None = None):
+    def __init__(
+        self, settings: Settings | None = None, *, provider: EmbeddingProvider | None = None
+    ):
         self.settings = settings or get_settings()
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()  # Reentrant lock for nested calls
-        self._embedding_engine_instance: EmbeddingEngine | None = None
+        self._embedding_engine_instance = provider
         log.info("Storage initialized with db_path={}", self.settings.db_path)
 
     @property
-    def _embedding_engine(self) -> EmbeddingEngine:
+    def _embedding_engine(self) -> EmbeddingProvider:
         """Settings-aware embedding engine, built on first use.
 
         Deferred so that SQL-only callers such as the hot-cache hook never pay
         the model load.
         """
-        if self._embedding_engine_instance is None:
-            self._embedding_engine_instance = EmbeddingEngine(self.settings)
-        return self._embedding_engine_instance
+        with self._lock:
+            if self._embedding_engine_instance is None:
+                self._embedding_engine_instance = EmbeddingEngine(self.settings)
+            return self._embedding_engine_instance
 
     @property
     def db_path(self) -> Path:

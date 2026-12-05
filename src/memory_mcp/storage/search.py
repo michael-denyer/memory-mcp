@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass, replace
 from datetime import datetime
 
+from memory_mcp.categories import (
+    compute_helpfulness_with_decay,
+    compute_intent_boost,
+    infer_query_intent,
+)
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
     Memory,
@@ -17,8 +23,40 @@ from memory_mcp.models import (
     TrustReason,
 )
 from memory_mcp.scope import Scope
+from memory_mcp.scoring import _compute_recency_score, decayed_trust
 
 log = get_logger("storage.search")
+
+
+@dataclass(frozen=True)
+class RankedHit:
+    row: sqlite3.Row
+    similarity: float
+    keyword: float
+    intent: float
+    recency: float
+    trust: float
+    scores: ScoreBreakdown
+
+    @property
+    def total(self) -> float:
+        return self.scores.total + self.intent
+
+    def attach(self, memory: Memory) -> Memory:
+        return replace(
+            memory,
+            similarity=self.similarity,
+            keyword_score=self.keyword or None,
+            intent_boost=self.intent or None,
+            recency_score=self.recency,
+            trust_score_decayed=self.trust,
+            composite_score=self.total,
+            similarity_component=self.scores.similarity_component,
+            recency_component=self.scores.recency_component,
+            access_component=self.scores.access_component,
+            trust_component=self.scores.trust_component,
+            helpfulness_component=self.scores.helpfulness_component,
+        )
 
 
 class SearchMixin:
@@ -62,10 +100,9 @@ class SearchMixin:
 
         Returns 1.0 for just-accessed/created items, decaying to 0.5 at half-life.
         """
-        halflife_days = self.settings.recall_recency_halflife_days
-        reference_time = last_accessed_at if last_accessed_at else created_at
-        days_old = (datetime.now() - reference_time).total_seconds() / 86400
-        return 2 ** (-days_old / halflife_days)
+        return _compute_recency_score(
+            last_accessed_at or created_at, self.settings.recall_recency_halflife_days
+        )[0]
 
     def _compute_trust_decay(
         self,
@@ -98,25 +135,12 @@ class SearchMixin:
             Trust score with exponential decay applied based on staleness,
             adjusted for usage frequency.
         """
-        import math
-
-        halflife_days = self._get_trust_decay_halflife(memory_type)
-        reference_time = last_accessed_at if last_accessed_at else created_at
-        days_since_activity = (datetime.now() - reference_time).total_seconds() / 86400
-
-        # Base exponential decay
-        base_decay = 2 ** (-days_since_activity / halflife_days)
-
-        # Usage multiplier: frequently-used memories decay slower
-        # log(1) = 0, log(10) ≈ 2.3, log(100) ≈ 4.6
-        # Multiplier ranges from 1.0 (unused) to 1.5 (heavily used)
-        usage_factor = min(1.5, 1.0 + 0.1 * math.log(max(1, access_count + 1)))
-
-        # Apply usage factor only if there's actual decay happening
-        # (avoids inflating trust above base for fresh memories)
-        adjusted_decay = base_decay * usage_factor if base_decay < 1.0 else base_decay
-
-        return base_trust * min(1.0, adjusted_decay)
+        return decayed_trust(
+            base_trust,
+            last_accessed_at or created_at,
+            access_count,
+            self._get_trust_decay_halflife(memory_type),
+        )
 
     def _compute_access_score(self, access_count: int, max_access: int) -> float:
         """Normalize access count to 0-1 range."""
@@ -290,6 +314,115 @@ class SearchMixin:
             helpfulness_component=helpfulness_component,
         )
 
+    def _rank_hit(
+        self,
+        row: sqlite3.Row,
+        keyword: float,
+        intent: dict[str, float],
+        weights: RecallModeConfig,
+        max_access: int,
+        threshold: float,
+    ) -> RankedHit | None:
+        if row["distance"] is None:
+            return None
+        similarity = 1 - row["distance"]
+        effective = similarity
+        if keyword:
+            boost_threshold = self.settings.hybrid_keyword_boost_threshold
+            factor = 1 - similarity / boost_threshold if similarity < boost_threshold else 0.3
+            effective += self.settings.hybrid_keyword_weight * factor * (keyword - similarity)
+        if effective < threshold:
+            return None
+
+        created = datetime.fromisoformat(row["created_at"])
+        accessed = (
+            datetime.fromisoformat(row["last_accessed_at"]) if row["last_accessed_at"] else None
+        )
+        used = datetime.fromisoformat(row["last_used_at"]) if row["last_used_at"] else None
+        recency = self._compute_recency_score(created, accessed)
+        trust = self._compute_trust_decay(
+            row["trust_score"] if row["trust_score"] is not None else 1.0,
+            created,
+            accessed,
+            MemoryType(row["memory_type"]),
+            row["access_count"],
+        )
+        helpfulness = compute_helpfulness_with_decay(
+            row["utility_score"] if row["utility_score"] is not None else 0.25,
+            used,
+            row["category"],
+        )
+        scores = self._compute_composite_score(
+            effective,
+            recency,
+            self._compute_access_score(row["access_count"], max_access),
+            trust,
+            helpfulness,
+            weights,
+        )
+        return RankedHit(
+            row,
+            similarity,
+            keyword,
+            compute_intent_boost(row["category"], intent),
+            recency,
+            trust,
+            scores,
+        )
+
+    def _rank(
+        self,
+        conn: sqlite3.Connection,
+        query: str,
+        vector: bytes,
+        scope: Scope,
+        weights: RecallModeConfig,
+        threshold: float,
+        pool: int,
+    ) -> tuple[list[RankedHit], int]:
+        self._validate_vector_space(conn)
+        predicate, params = scope.sql()
+        rows = conn.execute(
+            f"""SELECT m.*, vec_distance_cosine(v.embedding, ?) AS distance
+                FROM memory_vectors v JOIN memories m ON m.id = v.rowid
+                WHERE {predicate} ORDER BY distance,m.id LIMIT ?""",
+            (vector, *params, pool),
+        ).fetchall()
+        keywords = (
+            self._get_fts_matches(query, conn, pool, scope)
+            if self.settings.hybrid_search_enabled
+            else {}
+        )
+        intent = infer_query_intent(query)
+        max_access = max((row["access_count"] for row in rows), default=1)
+        hits = []
+        for row in rows:
+            hit = self._rank_hit(
+                row, keywords.get(row["id"], 0.0), intent, weights, max_access, threshold
+            )
+            if hit is not None:
+                hits.append(hit)
+        hits.sort(key=lambda hit: hit.total, reverse=True)
+        return hits, len(rows) - len(hits)
+
+    def _hydrate(self, conn: sqlite3.Connection, hits: list[RankedHit]) -> list[Memory]:
+        memories = self._rows_to_memories([hit.row for hit in hits], conn)
+        return [hit.attach(memory) for hit, memory in zip(hits, memories, strict=True)]
+
+    def search_page(
+        self,
+        query: str,
+        scope: Scope,
+        limit: int,
+        offset: int = 0,
+    ) -> tuple[list[Memory], int]:
+        """Read-only ranked preview with a stable pool across pages."""
+        vector = self._embedding_engine.embed(query).tobytes()
+        weights = self.get_recall_mode_config(RecallMode.BALANCED)
+        with self._connection() as conn:
+            hits, _ = self._rank(conn, query, vector, scope, weights, weights.threshold, -1)
+            return self._hydrate(conn, hits[offset : offset + limit]), len(hits)
+
     def recall(
         self,
         query: str,
@@ -302,215 +435,48 @@ class SearchMixin:
         *,
         scope: Scope | None = None,
     ) -> RecallResult:
-        """Semantic search with confidence gating and composite ranking.
-
-        Args:
-            query: Search query for semantic similarity
-            limit: Maximum results (overrides mode preset if set)
-            threshold: Minimum similarity (overrides mode preset if set)
-            mode: Recall mode preset (precision, balanced, exploratory)
-            memory_types: Filter to specific memory types
-            expand_relations: Expand results via knowledge graph (default from config)
-            project_id: Filter to specific project (also includes global memories
-                if project_include_global is enabled)
-
-        Results are ranked by composite score combining:
-        - Semantic similarity (weight varies by mode)
-        - Recency with exponential decay
-        - Access frequency
-        - Trust score with decay (optional)
-        """
-        # Get mode config (or default balanced)
-        mode_config = self.get_recall_mode_config(mode or RecallMode.BALANCED)
-
-        # Allow explicit overrides
-        effective_limit = limit if limit is not None else mode_config.limit
-        effective_threshold = threshold if threshold is not None else mode_config.threshold
-
-        # Infer query intent for category-based ranking boost
-        from memory_mcp.helpers import infer_query_intent
-
-        intent_boosts = infer_query_intent(query)
-
-        query_embedding = self._embedding_engine.embed(query)
-
+        """Rank scoped matches and deliver them as one storage operation."""
+        effective_mode = mode or RecallMode.BALANCED
+        weights = self.get_recall_mode_config(effective_mode)
+        limit = weights.limit if limit is None else limit
+        threshold = weights.threshold if threshold is None else threshold
+        scope = scope or self.list_scope(project_id, None)
+        if memory_types:
+            scope = Scope(scope.owners, tuple(memory_types))
+        expand = (
+            self.settings.recall_expand_relations if expand_relations is None else expand_relations
+        )
+        vector = self._embedding_engine.embed(query).tobytes()
         with self.transaction() as conn:
-            self._validate_vector_space(conn)
-            # Build query with optional type and project filters
-            # Include all Memory fields for accurate response mapping
-            base_select = """
-                SELECT
-                    m.id,
-                    m.content,
-                    m.content_hash,
-                    m.memory_type,
-                    m.source,
-                    m.is_hot,
-                    m.is_pinned,
-                    m.promotion_source,
-                    m.access_count,
-                    m.last_accessed_at,
-                    m.created_at,
-                    m.trust_score,
-                    m.source_log_id,
-                    m.extracted_at,
-                    m.session_id,
-                    m.project_id,
-                    m.utility_score,
-                    m.category,
-                    m.last_used_at,
-                    vec_distance_cosine(v.embedding, ?) as distance
-                FROM memory_vectors v
-                JOIN memories m ON m.id = v.rowid
-            """
-
-            # Build WHERE conditions
-            scope = scope or (
-                Scope.project(project_id, self.settings.project_include_global)
-                if project_id
-                else Scope()
+            hits, gated = self._rank(conn, query, vector, scope, weights, threshold, limit * 3)
+            direct = self._hydrate(conn, hits[:limit])
+            memories = self.expand_via_relations(direct, scope=scope) if expand else direct
+            self._deliver(conn, direct, scope)
+        confidence = "low"
+        if direct:
+            confidence = (
+                "high"
+                if direct[0].similarity > self.settings.high_confidence_threshold
+                else "medium"
             )
-            if memory_types:
-                scope = Scope(scope.owners, tuple(memory_types))
-            predicate, bindings = scope.sql()
-            query_sql = f"{base_select} WHERE {predicate} ORDER BY distance, m.id LIMIT ?"
-            params = (query_embedding.tobytes(), *bindings, effective_limit * 3)
-            rows = conn.execute(query_sql, params).fetchall()
+        return RecallResult(
+            memories=memories,
+            confidence=confidence,
+            gated_count=gated,
+            mode=effective_mode,
+            guidance=self._generate_recall_guidance(confidence, len(direct), gated, effective_mode),
+        )
 
-            # Get FTS keyword matches for hybrid search
-            fts_matches: dict[int, float] = {}
-            if self.settings.hybrid_search_enabled:
-                fts_matches = self._get_fts_matches(
-                    query, conn, limit=effective_limit * 3, scope=scope
-                )
-
-            # Find max access count for normalization
-            max_access = max((row["access_count"] for row in rows), default=1)
-
-            # Convert distance to similarity and compute scores
-            candidates = []
-            gated_count = 0
-            keyword_weight = self.settings.hybrid_keyword_weight
-            keyword_boost_threshold = self.settings.hybrid_keyword_boost_threshold
-
-            for row in rows:
-                similarity = 1 - row["distance"]  # cosine distance to similarity
-                memory_id = row["id"]
-
-                # Hybrid scoring: boost low-similarity results if they have keyword matches
-                # This helps catch cases like "FastAPI" matching "framework" queries
-                keyword_score = fts_matches.get(memory_id, 0.0)
-                effective_similarity = similarity
-
-                if self.settings.hybrid_search_enabled and keyword_score > 0:
-                    # Apply keyword boost inversely proportional to semantic similarity
-                    # Low semantic = more keyword influence, high semantic = less keyword influence
-                    if similarity < keyword_boost_threshold:
-                        # For low semantic matches, keyword score can significantly boost
-                        boost_factor = 1 - (similarity / keyword_boost_threshold)
-                        effective_similarity = (
-                            similarity * (1 - keyword_weight * boost_factor)
-                            + keyword_score * keyword_weight * boost_factor
-                        )
-                    else:
-                        # For high semantic matches, small keyword bonus
-                        effective_similarity = (
-                            similarity * (1 - keyword_weight * 0.3)
-                            + keyword_score * keyword_weight * 0.3
-                        )
-
-                if effective_similarity >= effective_threshold:
-                    created_at = datetime.fromisoformat(row["created_at"])
-                    last_accessed_str = row["last_accessed_at"]
-                    last_accessed_at = (
-                        datetime.fromisoformat(last_accessed_str) if last_accessed_str else None
-                    )
-                    recency_score = self._compute_recency_score(created_at, last_accessed_at)
-                    access_score = self._compute_access_score(row["access_count"], max_access)
-
-                    # Compute trust with time decay (refreshed by access, per-type rate)
-                    # Usage-aware: frequently-used memories decay slower
-                    memory_type_enum = (
-                        MemoryType(row["memory_type"]) if row["memory_type"] else None
-                    )
-                    base_trust = row["trust_score"] if row["trust_score"] is not None else 1.0
-                    trust_decayed = self._compute_trust_decay(
-                        base_trust,
-                        created_at,
-                        last_accessed_at,
-                        memory_type_enum,
-                        row["access_count"] or 0,
-                    )
-
-                    # Get Bayesian helpfulness with category-aware recency decay
-                    from memory_mcp.helpers import compute_helpfulness_with_decay
-
-                    utility_score = row["utility_score"]
-                    base_helpfulness = utility_score if utility_score is not None else 0.25
-                    category = row["category"]
-                    last_used_str = row["last_used_at"]
-                    last_used_at = datetime.fromisoformat(last_used_str) if last_used_str else None
-                    helpfulness = compute_helpfulness_with_decay(
-                        base_helpfulness, last_used_at, category
-                    )
-
-                    score_breakdown = self._compute_composite_score(
-                        effective_similarity,
-                        recency_score,
-                        access_score,
-                        trust_decayed,
-                        helpfulness,
-                        weights=mode_config,
-                    )
-
-                    # Apply intent-based category boost
-                    from memory_mcp.helpers import compute_intent_boost
-
-                    intent_boost = compute_intent_boost(category, intent_boosts)
-                    final_score = score_breakdown.total + intent_boost
-
-                    memory = self._row_to_memory(row, conn, similarity=similarity)
-                    memory.recency_score = recency_score
-                    memory.trust_score_decayed = trust_decayed
-                    memory.composite_score = final_score
-                    # Populate weighted components for transparency
-                    memory.similarity_component = score_breakdown.similarity_component
-                    memory.recency_component = score_breakdown.recency_component
-                    memory.access_component = score_breakdown.access_component
-                    memory.trust_component = score_breakdown.trust_component
-                    memory.helpfulness_component = score_breakdown.helpfulness_component
-                    # Store keyword score for debugging/transparency
-                    memory.keyword_score = keyword_score if keyword_score > 0 else None
-                    # Store intent boost for debugging/transparency
-                    memory.intent_boost = intent_boost if intent_boost > 0 else None
-                    candidates.append(memory)
-                else:
-                    gated_count += 1
-
-            # Re-rank by composite score
-            candidates.sort(key=lambda m: m.composite_score or 0, reverse=True)
-
-            # Take top results and update access counts and retrieved_count
-            memories = candidates[:effective_limit]
-            memory_ids_to_check = []
-            for memory in memories:
-                conn.execute(
-                    """
-                    UPDATE memories
-                    SET access_count = access_count + 1,
-                        retrieved_count = retrieved_count + 1,
-                        last_accessed_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    """,
-                    (memory.id,),
-                )
-                # Track for auto-promotion check (if not already hot)
-                if not memory.is_hot:
-                    memory_ids_to_check.append(memory.id)
-
-        # Check for auto-promotion outside the transaction
-        for memory_id in memory_ids_to_check:
-            self.check_auto_promote(memory_id)
+    def _deliver(self, conn: sqlite3.Connection, memories: list[Memory], scope: Scope) -> None:
+        for memory in memories:
+            conn.execute(
+                """UPDATE memories SET access_count=access_count+1,
+                       retrieved_count=retrieved_count+1,
+                       last_accessed_at=CURRENT_TIMESTAMP WHERE id=?""",
+                (memory.id,),
+            )
+            if not memory.is_hot:
+                self.check_auto_promote(memory.id)
 
         # Record access sequences for predictive cache (if enabled)
         if self.settings.predictive_cache_enabled and len(memories) >= 2:
@@ -536,53 +502,6 @@ class SearchMixin:
                         delta=self.settings.trust_high_similarity_boost,
                         similarity=memory.similarity,
                     )
-
-        # Determine confidence level based on top result's similarity
-        if not memories:
-            confidence = "low"
-        elif (
-            memories[0].similarity
-            and memories[0].similarity > self.settings.high_confidence_threshold
-        ):
-            confidence = "high"
-        else:
-            confidence = "medium"
-
-        # Generate hallucination prevention guidance
-        effective_mode = mode or RecallMode.BALANCED
-        guidance = self._generate_recall_guidance(
-            confidence, len(memories), gated_count, effective_mode
-        )
-
-        # Expand via knowledge graph if enabled
-        should_expand = (
-            expand_relations
-            if expand_relations is not None
-            else self.settings.recall_expand_relations
-        )
-        if should_expand and memories:
-            memories = self.expand_via_relations(memories, scope=scope)
-
-        log.debug(
-            "Recall query='{}' mode={} returned {} results (confidence={}, gated={})",
-            query[:50],
-            effective_mode.value,
-            len(memories),
-            confidence,
-            gated_count,
-        )
-
-        return RecallResult(
-            memories=memories,
-            confidence=confidence,
-            gated_count=gated_count,
-            mode=effective_mode,
-            guidance=guidance,
-        )
-
-    def _get_memories_by_ids(self, ids: list[int]) -> list[Memory]:
-        """Fetch multiple memories by ID, filtering out None results."""
-        return [m for mid in ids if (m := self.get_memory(mid)) is not None]
 
     def expand_via_relations(
         self,

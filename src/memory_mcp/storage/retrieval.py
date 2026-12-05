@@ -189,7 +189,7 @@ class RetrievalMixin:
                     GROUP BY m.id ORDER BY MAX(r.created_at) DESC, MAX(r.id) DESC LIMIT ?""",
                 (*params, limit),
             ).fetchall()
-            return [self._row_to_memory(row, conn) for row in rows]
+            return self._rows_to_memories(rows, conn)
 
     def get_hot_cache(
         self, project_id: str | None = None, *, scope: Scope | None = None
