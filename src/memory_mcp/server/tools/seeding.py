@@ -38,7 +38,7 @@ def bootstrap_project(
         Field(
             description=(
                 "Specific files to seed. If not provided, auto-detects: "
-                "CLAUDE.md, README.md, CONTRIBUTING.md, ARCHITECTURE.md"
+                "docs/README.md, README.md, CONTRIBUTING.md, ARCHITECTURE.md"
             )
         ),
     ] = None,
@@ -57,7 +57,7 @@ def bootstrap_project(
 ) -> BootstrapResponse:
     """Bootstrap hot cache from project documentation files.
 
-    Scans for common project documentation files (README.md, CLAUDE.md, etc.),
+    Scans for common project documentation files (README.md, CONTRIBUTING.md, etc.),
     parses them into memories, and optionally promotes to hot cache.
 
     This is ideal for quickly populating the hot cache when starting work
@@ -95,7 +95,7 @@ def bootstrap_project(
 
     if not file_paths:
         return _empty_bootstrap_response(
-            "No documentation files found. Create README.md or CLAUDE.md to bootstrap."
+            "No documentation files found. Create README.md or CONTRIBUTING.md to bootstrap."
         )
 
     # Validate memory type
@@ -109,6 +109,7 @@ def bootstrap_project(
 
     result = storage.bootstrap_from_files(
         file_paths=file_paths,
+        root=root,
         memory_type=mem_type,
         promote_to_hot=promote_to_hot,
         tags=tags,

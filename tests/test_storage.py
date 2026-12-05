@@ -2133,21 +2133,22 @@ class TestBootstrap:
         assert len(result["errors"]) == 1
 
     def test_is_binary_file_detection(self, storage, project_dir):
-        """_is_binary_file correctly detects binary vs text."""
+        from memory_mcp.import_files import is_binary
+
         # Text file
         text_file = project_dir / "text.txt"
         text_file.write_text("This is plain text content")
-        assert storage._is_binary_file(text_file) is False
+        assert is_binary(text_file.read_bytes()) is False
 
         # Binary file with null bytes
         binary_file = project_dir / "binary.bin"
         binary_file.write_bytes(b"\x00\x01\x02\x03\x04")
-        assert storage._is_binary_file(binary_file) is True
+        assert is_binary(binary_file.read_bytes()) is True
 
         # UTF-8 with special chars (still text)
         utf8_file = project_dir / "utf8.txt"
         utf8_file.write_text("Unicode: \u00e9\u00e8\u00ea")
-        assert storage._is_binary_file(utf8_file) is False
+        assert is_binary(utf8_file.read_bytes()) is False
 
     def test_bootstrap_with_project_awareness(self, tmp_path, project_dir):
         """Bootstrap passes project_id when project awareness is enabled."""

@@ -147,6 +147,7 @@ def _try_auto_bootstrap() -> bool:
 
     result = storage.bootstrap_from_files(
         file_paths=file_paths,
+        root=Path(cwd),
         memory_type=MemoryType.PROJECT,
         promote_to_hot=True,
         tags=["auto-bootstrap"],

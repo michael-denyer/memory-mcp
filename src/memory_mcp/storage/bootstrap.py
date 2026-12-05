@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from memory_mcp.import_files import read_document
 from memory_mcp.logging import get_logger
 from memory_mcp.models import MemorySource, MemoryType
 from memory_mcp.storage.memory_crud import ValidationError
-
-if TYPE_CHECKING:
-    pass
 
 log = get_logger("storage.bootstrap")
 
@@ -25,6 +22,9 @@ class BootstrapMixin:
         memory_type: MemoryType = MemoryType.PROJECT,
         promote_to_hot: bool = True,
         tags: list[str] | None = None,
+        *,
+        root: Path | None = None,
+        plain: bool = False,
     ) -> dict:
         """Seed memories from multiple files with deduplication.
 
@@ -59,46 +59,39 @@ class BootstrapMixin:
 
         tag_list = tags or []
 
+        if root is None:
+            root = file_paths[0].absolute().parent if file_paths else Path.cwd()
+            file_paths = [p.absolute() for p in file_paths]
+
         # Get project_id if project awareness is enabled
         project_id = None
         if self.settings.project_awareness_enabled:
             from memory_mcp.project import get_current_project_id
 
-            project_id = get_current_project_id()
+            project_id = get_current_project_id(str(root))
 
         # Create a session for this bootstrap operation
         session_id = str(uuid.uuid4())
-        project_path = str(file_paths[0].parent) if file_paths else None
-        self.create_or_get_session(session_id, topic="Bootstrap", project_path=project_path)
+        project_path = str(root)
+        self.create_or_get_session(
+            session_id, topic="CLI seed" if plain else "Bootstrap", project_path=project_path
+        )
 
         files_found = len(file_paths)
 
         for path in file_paths:
-            # Check file exists
-            if not path.exists():
+            try:
+                content = read_document(root, path)
+            except FileNotFoundError:
                 errors.append(f"{path.name}: file not found")
                 continue
-
-            # Check it's a file
-            if not path.is_file():
-                errors.append(f"{path.name}: not a file")
-                continue
-
-            # Detect binary files (skip them)
-            if self._is_binary_file(path):
-                errors.append(f"{path.name}: binary file skipped")
-                continue
-
-            # Read file content
-            try:
-                content = path.read_text(encoding="utf-8")
             except PermissionError:
                 errors.append(f"{path.name}: permission denied")
                 continue
             except UnicodeDecodeError:
                 errors.append(f"{path.name}: encoding error (not UTF-8)")
                 continue
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 errors.append(f"{path.name}: read error ({e})")
                 continue
 
@@ -111,7 +104,9 @@ class BootstrapMixin:
 
             # Parse into chunks (use markdown-aware parser for .md files)
             source_name = path.name
-            if path.suffix.lower() in (".md", ".markdown"):
+            if plain:
+                chunks = parse_content_into_chunks(content)
+            elif path.suffix.lower() in (".md", ".markdown"):
                 chunks = parse_markdown_with_context(content, source_name=source_name)
             else:
                 chunks = parse_content_into_chunks(content, source_name=source_name)
@@ -186,25 +181,3 @@ class BootstrapMixin:
             "errors": errors,
             "message": message,
         }
-
-    def _is_binary_file(self, path: Path) -> bool:
-        """Check if a file is binary by reading first bytes.
-
-        Args:
-            path: File path to check.
-
-        Returns:
-            True if file appears to be binary.
-        """
-        try:
-            with open(path, "rb") as f:
-                chunk = f.read(8192)
-                # Check for null bytes (common in binary files)
-                if b"\x00" in chunk:
-                    return True
-                # Check for very high ratio of non-text bytes
-                text_chars = bytearray({7, 8, 9, 10, 12, 13, 27} | set(range(0x20, 0x100)) - {0x7F})
-                non_text = sum(1 for byte in chunk if byte not in text_chars)
-                return len(chunk) > 0 and non_text / len(chunk) > 0.30
-        except OSError:
-            return False  # Can't read, let the main read handle the error
