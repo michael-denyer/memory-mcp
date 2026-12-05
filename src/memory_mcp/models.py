@@ -31,6 +31,7 @@ class MemorySource(str, Enum):
 class PromotionSource(str, Enum):
     """How a memory was promoted to hot cache."""
 
+    MINED_APPROVED = "mined_approved"  # Historical promotion provenance
     MANUAL = "manual"  # Explicitly promoted by user
     AUTO_THRESHOLD = "auto_threshold"  # Auto-promoted based on access count
     PREDICTED = "predicted"  # Pre-warmed based on access pattern prediction
@@ -325,6 +326,7 @@ class ConsolidationCluster:
     avg_similarity: float  # Average pairwise similarity
     total_access_count: int  # Sum of access counts
     combined_tags: list[str]  # Union of all tags
+    identity: tuple | None = None
 
 
 @dataclass

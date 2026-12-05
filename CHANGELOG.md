@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Exact repeats share an ID within one owner. Similar text now creates a distinct memory and may be linked for review. Consolidation only merges exact duplicates with matching provenance and no protected history.
+- Schema 20 re-keys existing memories and preserves duplicate IDs. Historical mining tables and promotion sources are retained for compatibility. Local-only repositories use a path-specific identifier. Ambiguous old basename-only owners stay accessible through the all-projects view.
+
 - **Docker images pinned by digest** - The `Dockerfile` pins `python:3.11-slim` and `ghcr.io/astral-sh/uv:0.13.9`
   (previously `uv:latest`) by digest, and Dependabot now updates both weekly.
 
@@ -44,8 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Code does not scan for components. No slash command or skill loaded before this
 - **Embedding engine is built on first use** - `Storage.__init__` no longer constructs an
   `EmbeddingEngine`, so a hook that only reads SQL never touches the model stack
-- **Schema version 19** - `migrate_v18_to_v19` drops `mining_runs`, `mined_patterns` and
-  `output_log`. Existing databases lose the three tables the first time they are opened
+- **Schema version 19** - Mining tables were retired. The cleanup migration was later removed.
 - **`bootstrap` promotes only when asked** - `--promote` is opt-in and `--no-promote` is the
   default. Bootstrapping a repo used to push every parsed chunk into the hot cache, which buried
   the memories that earned their place through use

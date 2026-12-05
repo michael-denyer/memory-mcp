@@ -186,15 +186,15 @@ class Settings(BaseSettings):
 
     # Semantic deduplication
     semantic_dedup_enabled: bool = Field(
-        default=True, description="Merge semantically similar memories on store"
+        default=True, description="Link semantic duplicates while preserving distinct text"
     )
     semantic_dedup_threshold: float = Field(
-        default=0.92, description="Similarity threshold for merging (0.92 = very similar)"
+        default=0.92, description="Similarity threshold for linking near duplicates"
     )
 
     # Memory consolidation (MemoryBank-inspired)
     consolidation_threshold: float = Field(
-        default=0.85, description="Similarity threshold for consolidation clusters"
+        default=0.85, description="Legacy setting. Consolidation requires exact content"
     )
     consolidation_min_cluster_size: int = Field(
         default=2, description="Minimum memories in a cluster to consolidate"
@@ -335,7 +335,7 @@ class Settings(BaseSettings):
 
     # Auto-detect contradictions on store
     auto_detect_contradictions: bool = Field(
-        default=True, description="Auto-detect potential contradictions when storing"
+        default=True, description="Link potential conflicts for review"
     )
     contradiction_threshold: float = Field(
         default=0.80,

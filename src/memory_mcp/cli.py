@@ -701,7 +701,7 @@ def _display_consolidation_results(result: dict) -> None:
     "--threshold",
     type=float,
     default=None,
-    help="Similarity threshold for clustering (default: 0.85)",
+    help="Legacy option. Only exact duplicates are eligible.",
 )
 @click.pass_context
 def consolidate(
@@ -710,9 +710,9 @@ def consolidate(
     dry_run: bool,
     threshold: float | None,
 ) -> None:
-    """Consolidate similar memories to reduce redundancy.
+    """Consolidate exact duplicates with matching provenance.
 
-    Finds clusters of semantically similar memories and merges them,
+    Finds matching records within one project and memory type,
     keeping the best representative from each cluster.
 
     Examples:
@@ -737,7 +737,8 @@ def consolidate(
     settings = get_settings()
 
     if threshold is not None:
-        settings.consolidation_threshold = threshold
+        if not 0 <= threshold <= 1:
+            raise click.BadParameter("threshold must be between 0 and 1")
 
     storage = Storage(settings)
     try:

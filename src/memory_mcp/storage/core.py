@@ -198,10 +198,14 @@ class Storage(
         """Context manager for transactions with thread safety."""
         with self._lock:
             conn = self._get_connection()
+            if conn.in_transaction:
+                yield conn
+                return
+            conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
                 conn.commit()
-            except Exception:
+            except BaseException:
                 conn.rollback()
                 raise
 
