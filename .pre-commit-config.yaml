@@ -14,10 +14,12 @@ repos:
     rev: v0.17.5
     hooks:
       # Linter
-      - id: ruff
+      - id: ruff-check
+        types_or: [python, pyi]
         args: [--fix, --exit-non-zero-on-fix]
       # Formatter (replaces black)
       - id: ruff-format
+        types_or: [python, pyi]
 
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v1.14.1
