@@ -450,6 +450,7 @@ class SearchMixin:
         read_only: bool = False,
         *,
         scope: Scope | None = None,
+        session_id: str | None = None,
     ) -> RecallResult:
         """Rank scoped matches and deliver them as one storage operation."""
         effective_mode = mode or RecallMode.BALANCED
@@ -468,6 +469,13 @@ class SearchMixin:
             direct = self._hydrate(conn, hits[:limit])
             memories = self.expand_via_relations(direct, scope=scope) if expand else direct
             if not read_only:
+                self.record_retrieval_event(
+                    query,
+                    [m.id for m in memories],
+                    [m.similarity or 0.0 for m in memories],
+                    session_id=session_id,
+                    project_id=project_id,
+                )
                 self._deliver(conn, direct, scope)
         confidence = "low"
         if direct:
@@ -488,7 +496,6 @@ class SearchMixin:
         for memory in memories:
             conn.execute(
                 """UPDATE memories SET access_count=access_count+1,
-                       retrieved_count=retrieved_count+1,
                        last_accessed_at=CURRENT_TIMESTAMP WHERE id=?""",
                 (memory.id,),
             )

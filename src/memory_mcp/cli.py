@@ -94,7 +94,7 @@ def _injection_stamp_path(settings: Settings, session_id: str | None) -> Path | 
     return settings.db_path.parent / "injected" / digest
 
 
-def _print_hot_cache(force: bool) -> None:
+def _print_hot_cache(force: bool, bind_session: bool) -> None:
     """Print the hot cache once per session unless forced, and log the injection."""
     session_id = _session_id_from_stdin()
     settings = get_settings()
@@ -107,6 +107,15 @@ def _print_hot_cache(force: bool) -> None:
 
     storage = Storage(settings)
     try:
+        if bind_session and session_id:
+            import re
+
+            if re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session_id):
+                storage.create_or_get_session(session_id, project_path=str(Path.cwd()))
+                click.echo(
+                    f"Pass session_id='{session_id}' to every memory MCP remember, "
+                    "recall or mark_memory_used call in this session."
+                )
         project_id = get_current_project_id() if settings.project_awareness_enabled else None
         memories = storage.get_hot_cache(scope=storage.cache_scope(project_id, automatic=True))
         if not memories:
@@ -140,7 +149,8 @@ def _print_hot_cache(force: bool) -> None:
 
 @cli.command("hot-cache")
 @click.option("--force", is_flag=True, help="Print even if this session already saw this text")
-def hot_cache(force: bool) -> None:
+@click.option("--bind-session", is_flag=True, help="Share the client session for MCP calls")
+def hot_cache(force: bool, bind_session: bool) -> None:
     """Print the hot cache for Claude Code to inject as context.
 
     Claude Code adds a hook's plain stdout to the conversation, so this is the
@@ -149,7 +159,7 @@ def hot_cache(force: bool) -> None:
     so unchanged text is printed once per session instead of every turn.
     """
     try:
-        _print_hot_cache(force=force)
+        _print_hot_cache(force, bind_session)
     except Exception as e:  # a failing hook must never block Claude's turn
         click.echo(f"hot-cache failed: {e}", err=True)
 
@@ -268,7 +278,14 @@ def log_response(ctx: click.Context) -> None:
     storage = Storage(settings)
     try:
         try:
-            marked = storage.mark_used_memories(last_response, project_id=get_current_project_id())
+            project_id = (
+                get_current_project_id(data.get("cwd"))
+                if settings.project_awareness_enabled
+                else None
+            )
+            marked = storage.mark_used_memories(
+                last_response, session_id=session_id, project_id=project_id
+            )
             if marked:
                 log.info(f"auto-marked {marked} injected memories as used")
         except Exception as e:
@@ -333,12 +350,19 @@ def pre_compact(ctx: click.Context) -> None:
             promote_type=MemoryType.PROJECT,
         )
 
+        if not result["success"]:
+            if use_json:
+                click.echo(json.dumps(result))
+            else:
+                click.echo(result["error"], err=True)
+            return
         if use_json:
             click.echo(
                 json.dumps(
                     {
                         "success": True,
                         "action": "consolidated",
+                        "hot_promoted_count": result["hot_promoted_count"],
                         "session_id": session_id,
                         "promoted_count": result.get("promoted_count", 0),
                         "top_memories": result.get("top_memories", []),

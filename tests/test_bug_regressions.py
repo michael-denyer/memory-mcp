@@ -1151,13 +1151,15 @@ class TestPR1RetrievalAndFeedbackFixes:
         storage.log_injection(mid_a, resource="hook", session_id="s1", project_id="proj/a")
         storage.log_injection(mid_b, resource="hook", session_id="s2", project_id="proj/b")
 
-        marked = storage.mark_used_memories("executed deploy-alpha-99", project_id="proj/a")
+        marked = storage.mark_used_memories(
+            "executed deploy-alpha-99", project_id="proj/a", session_id="s1"
+        )
         assert marked == 1
 
         mem_a = storage.get_memory(mid_a)
         mem_b = storage.get_memory(mid_b)
         assert mem_a.used_count == 1
-        assert mem_a.utility_score == pytest.approx((1 + 1) / (0 + 4))
+        assert mem_a.utility_score == pytest.approx((1 + 1) / (1 + 4))
         assert mem_b.used_count == 0
 
     def test_get_hot_cache_isolates_recent_recalls_and_predictions_by_project(self, storage):
@@ -1295,7 +1297,7 @@ class TestPR1RetrievalAndFeedbackFixes:
             os.utime(old_stamp, (old_mtime, old_mtime))
 
             result = stor.maintenance()
-            assert result["injections_cleaned"] == 1
+            assert result["injections_cleaned"] == 2  # Hook and recall each delivered once.
             assert result["retrieval_events_cleaned"] == 1
             assert result["stale_memories_deleted"] == 1
             assert result["injection_stamps_cleaned"] == 1

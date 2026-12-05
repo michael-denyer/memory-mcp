@@ -290,6 +290,12 @@ class SessionsMixin:
         Returns:
             Dict with session summary and promotion results
         """
+        with self.transaction() as conn:
+            return self._end_session(conn, session_id, promote_top, promote_type)
+
+    def _end_session(
+        self, conn: sqlite3.Connection, session_id: str, promote_top: bool, promote_type: MemoryType
+    ) -> dict:
         session = self.get_session(session_id)
         if session is None:
             return {"success": False, "error": f"Session not found: {session_id}"}
@@ -305,6 +311,7 @@ class SessionsMixin:
 
         # Promote top memories above threshold
         promoted_ids: list[int] = []
+        hot_ids: list[int] = []
         if promote_top and episodic_memories:
             threshold = self.settings.episodic_promote_threshold
             candidates = [
@@ -313,26 +320,15 @@ class SessionsMixin:
                 if (m.salience_score or 0) >= threshold
             ]
 
-            if candidates:
-                # Batch update memory types in single transaction
-                with self.transaction() as conn:
-                    for memory in candidates:
-                        conn.execute(
-                            "UPDATE memories SET memory_type = ? WHERE id = ?",
-                            (promote_type.value, memory.id),
-                        )
-                        promoted_ids.append(memory.id)
-
-                # Promote to hot cache after transaction commits
-                for memory in candidates:
-                    if not memory.is_hot:
-                        self.promote_to_hot(memory.id, PromotionSource.SESSION_END)
-                    log.info(
-                        "Promoted episodic memory id={} to {} (salience={:.2f})",
-                        memory.id,
-                        promote_type.value,
-                        memory.salience_score or 0,
-                    )
+            for memory in candidates:
+                conn.execute(
+                    "UPDATE memories SET memory_type=? WHERE id=?", (promote_type.value, memory.id)
+                )
+                promoted_ids.append(memory.id)
+                if not memory.is_hot and self.promote_to_hot(
+                    memory.id, PromotionSource.SESSION_END
+                ):
+                    hot_ids.append(memory.id)
 
         log.info(
             "Ended session {} with {} episodic memories, {} promoted",
@@ -347,6 +343,7 @@ class SessionsMixin:
             "episodic_count": len(episodic_memories),
             "promoted_count": len(promoted_ids),
             "promoted_ids": promoted_ids,
+            "hot_promoted_count": len(hot_ids),
             "top_memories": [
                 {
                     "id": m.id,

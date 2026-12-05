@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import Memory, content_hash
 from memory_mcp.scope import ALL_PROJECTS, Scope
 from memory_mcp.scoring import utc_now
+from memory_mcp.storage.feedback import credit, expose
 
 if TYPE_CHECKING:
     pass
@@ -24,133 +26,66 @@ class RetrievalMixin:
         query: str,
         memory_ids: list[int],
         similarities: list[float],
+        *,
+        session_id: str | None = None,
+        project_id: str | None = None,
     ) -> list[int]:
-        """Record which memories were retrieved for a query.
-
-        Called after recall() to log which memories were returned.
-        Enables tracking usage patterns for ranking feedback.
-
-        Args:
-            query: The recall query text
-            memory_ids: IDs of memories returned
-            similarities: Similarity scores for each memory
-
-        Returns:
-            List of retrieval event IDs
-        """
-        if not self.settings.retrieval_tracking_enabled:
-            return []
-
+        """Count each delivered hit once, independently of event-history retention."""
+        batch = uuid4().hex
         query_hash = content_hash(query)
-        event_ids = []
-
+        events = []
         with self.transaction() as conn:
-            for memory_id, similarity in zip(memory_ids, similarities, strict=True):
-                cursor = conn.execute(
-                    """
-                    INSERT INTO retrieval_events
-                        (query_hash, memory_id, similarity, was_used, feedback)
-                    VALUES (?, ?, ?, 0, NULL)
-                    """,
-                    (query_hash, memory_id, similarity),
+            for mid, similarity in zip(memory_ids, similarities, strict=True):
+                changed = conn.execute(
+                    "UPDATE memories SET retrieved_count=retrieved_count+1 WHERE id=?", (mid,)
                 )
-                event_ids.append(cursor.lastrowid)
-
-        log.debug(
-            "Recorded {} retrieval events for query_hash={}",
-            len(event_ids),
-            query_hash[:8],
-        )
-        return event_ids
+                if not changed.rowcount:
+                    continue
+                event = None
+                if self.settings.retrieval_tracking_enabled:
+                    event = conn.execute(
+                        """INSERT INTO retrieval_events(query_hash,memory_id,similarity,was_used)
+                           VALUES (?,?,?,0) RETURNING id""",
+                        (query_hash, mid, similarity),
+                    ).fetchone()[0]
+                    events.append(event)
+                exposure = expose(conn, mid, batch, "recall", session_id, project_id, event)
+                if self.settings.retrieval_auto_mark_used:
+                    credit(conn, exposure, "auto")
+        return events
 
     def mark_retrieval_used(
         self,
         memory_id: int,
         query: str | None = None,
         feedback: str | None = None,
+        *,
+        session_id: str | None = None,
     ) -> int:
-        """Mark a retrieved memory as actually used by the LLM.
-
-        Called when user/system confirms a memory was helpful.
-        If query is provided, marks the specific retrieval event.
-        Otherwise, marks the most recent retrieval for this memory.
-
-        Also updates denormalized counters on the memory:
-        - Increments used_count
-        - Sets last_used_at to current timestamp
-        - Recomputes utility_score (Bayesian helpfulness)
-
-        Args:
-            memory_id: ID of the memory that was used
-            query: Optional query to match specific retrieval
-            feedback: Optional feedback (e.g., "helpful", "partially_helpful")
-
-        Returns:
-            Number of retrieval events updated (0 if tracking disabled, 1 if memory updated)
-        """
-        # Always update denormalized counters on the memory itself
-        # even if retrieval_events tracking is disabled
+        """Credit the latest delivery, never walking back through older deliveries on retry."""
+        digest = content_hash(query) if query else None
         with self.transaction() as conn:
-            # Update used_count and last_used_at on the memory
-            conn.execute(
-                """
-                UPDATE memories
-                SET used_count = used_count + 1,
-                    last_used_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (memory_id,),
-            )
-
-            # Recompute Bayesian utility_score: (used + α) / (retrieved + α + β)
-            # α=1 (prior successes), β=3 (assumes 25% base rate)
-            conn.execute(
-                """
-                UPDATE memories
-                SET utility_score = MIN(1.0, CAST(used_count + 1 AS REAL) / (retrieved_count + 4))
-                WHERE id = ?
-                """,
-                (memory_id,),
-            )
-
-        if not self.settings.retrieval_tracking_enabled:
-            log.debug("Marked memory {} as used", memory_id)
-            return 1
-
-        with self.transaction() as conn:
-            if query:
-                query_hash = content_hash(query)
-                cursor = conn.execute(
-                    """
-                    UPDATE retrieval_events
-                    SET was_used = 1, feedback = COALESCE(?, feedback)
-                    WHERE memory_id = ? AND query_hash = ?
-                    """,
-                    (feedback, memory_id, query_hash),
-                )
-            else:
-                # Mark most recent retrieval for this memory
-                cursor = conn.execute(
-                    """
-                    UPDATE retrieval_events
-                    SET was_used = 1, feedback = COALESCE(?, feedback)
-                    WHERE id = (
-                        SELECT id FROM retrieval_events
-                        WHERE memory_id = ?
-                        ORDER BY created_at DESC
-                        LIMIT 1
-                    )
-                    """,
-                    (feedback, memory_id),
-                )
-
-            updated = cursor.rowcount
-            log.debug(
-                "Marked memory {} as used ({} retrieval event(s))",
-                memory_id,
-                updated,
-            )
-            return max(1, updated)  # At least 1 for memory update
+            row = conn.execute(
+                """SELECT i.id FROM injection_log i
+                   LEFT JOIN retrieval_events e ON e.id=i.event_id
+                   WHERE i.memory_id=? AND i.session_id IS ? AND i.batch_id IS NOT NULL
+                     AND (? IS NULL OR e.query_hash=?) ORDER BY i.id DESC LIMIT 1""",
+                (memory_id, session_id, digest, digest),
+            ).fetchone()
+            if row:
+                return credit(conn, row[0], "explicit", feedback)
+            if conn.execute(
+                "SELECT 1 FROM injection_log WHERE memory_id=? LIMIT 1", (memory_id,)
+            ).fetchone():
+                return 0
+            # Explicit feedback on a directly read record is itself an exposure.
+            if (
+                query
+                or not conn.execute("SELECT 1 FROM memories WHERE id=?", (memory_id,)).fetchone()
+            ):
+                return 0
+            exposure = expose(conn, memory_id, uuid4().hex, "explicit", session_id, None)
+            return credit(conn, exposure, "explicit", feedback)
 
     def cleanup_old_retrieval_events(self, days: int = 90) -> int:
         """Remove old retrieval events to manage table size.
@@ -182,9 +117,8 @@ class RetrievalMixin:
         predicate, params = scope.sql()
         with self._connection() as conn:
             rows = conn.execute(
-                f"""SELECT m.* FROM retrieval_events r JOIN memories m ON m.id = r.memory_id
-                    WHERE r.was_used = 1 AND {predicate}
-                    GROUP BY m.id ORDER BY MAX(r.created_at) DESC, MAX(r.id) DESC LIMIT ?""",
+                f"""SELECT m.* FROM memories m WHERE m.last_used_at IS NOT NULL AND {predicate}
+                    ORDER BY m.last_used_at DESC, m.id DESC LIMIT ?""",
                 (*params, limit),
             ).fetchall()
             return self._rows_to_memories(rows, conn)

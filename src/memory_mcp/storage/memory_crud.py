@@ -460,6 +460,7 @@ class MemoryCrudMixin:
             project_id=project_id,
             category=category,
             retrieved_count=retrieved_count,
+            exposure_count=row["exposure_count"],
             used_count=used_count,
             last_used_at=last_used_at,
             utility_score=utility_score,

@@ -94,23 +94,21 @@ def get_auto_project_id() -> str | None:
 
 # ========== Session State ==========
 
-_current_session_id: str | None = None
+_local_id = "server-local:" + uuid.uuid4().hex
 
 
-def get_current_session_id() -> str:
-    """Get or create the current server session ID.
+def get_current_session_id(explicit: str | None = None) -> str:
+    """Stateless clients provide their session on each request."""
+    from fastmcp.server.dependencies import get_context
 
-    Creates a session on first call, reusing it for all subsequent calls.
-    This enables zero-config session tracking - memories are automatically
-    associated with the current session without requiring explicit session_id.
-    """
-    global _current_session_id
-    if _current_session_id is None:
-        _current_session_id = str(uuid.uuid4())
-        project_path = os.getcwd()
-        storage.create_or_get_session(_current_session_id, project_path=project_path)
-        log.info("Auto-created session: {} for project: {}", _current_session_id, project_path)
-    return _current_session_id
+    session_id = explicit or os.getenv("CLAUDE_CODE_SESSION_ID")
+    if not session_id:
+        try:
+            session_id = "mcp:" + get_context().session_id
+        except RuntimeError:
+            session_id = _local_id
+    storage.create_or_get_session(session_id, project_path=os.getcwd())
+    return session_id
 
 
 # ========== Hot Cache Formatting ==========

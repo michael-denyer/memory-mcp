@@ -1,13 +1,14 @@
 """Retrieval quality tracking tools: mark_memory_used."""
 
 from memory_mcp.responses import success_response
-from memory_mcp.server.app import mcp, storage
+from memory_mcp.server.app import get_current_session_id, mcp, storage
 
 
 @mcp.tool
 def mark_memory_used(
     memory_id: int,
     feedback: str | None = None,
+    session_id: str | None = None,
 ) -> dict:
     """Mark a memory as actually used/helpful after recall.
 
@@ -21,13 +22,15 @@ def mark_memory_used(
     Returns:
         Success response with update count
     """
-    updated = storage.mark_retrieval_used(memory_id, feedback=feedback)
+    updated = storage.mark_retrieval_used(
+        memory_id, feedback=feedback, session_id=get_current_session_id(session_id)
+    )
     if updated > 0:
         return success_response(
             f"Marked memory {memory_id} as used",
             updated_count=updated,
         )
     return success_response(
-        "No retrieval event found to update (tracking may be disabled)",
+        "No uncredited delivery for this session. Pass the session_id used for recall.",
         updated_count=0,
     )

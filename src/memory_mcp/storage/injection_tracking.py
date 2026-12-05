@@ -11,9 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from memory_mcp.logging import get_logger
-from memory_mcp.models import content_hash
+from memory_mcp.storage.feedback import credit, expose
 
 if TYPE_CHECKING:
     pass
@@ -110,14 +111,7 @@ class InjectionTrackingMixin:
             ID of the injection log entry
         """
         with self.transaction() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO injection_log (memory_id, resource, session_id, project_id)
-                VALUES (?, ?, ?, ?)
-                """,
-                (memory_id, resource, session_id, project_id),
-            )
-            return cursor.lastrowid or 0
+            return expose(conn, memory_id, uuid4().hex, resource, session_id, project_id)
 
     def log_injections_batch(
         self,
@@ -137,18 +131,12 @@ class InjectionTrackingMixin:
         Returns:
             Number of injections logged
         """
-        if not memory_ids:
-            return 0
-
+        batch = uuid4().hex
+        ids = dict.fromkeys(memory_ids)
         with self.transaction() as conn:
-            conn.executemany(
-                """
-                INSERT INTO injection_log (memory_id, resource, session_id, project_id)
-                VALUES (?, ?, ?, ?)
-                """,
-                [(mid, resource, session_id, project_id) for mid in memory_ids],
-            )
-            return len(memory_ids)
+            for mid in ids:
+                expose(conn, mid, batch, resource, session_id, project_id)
+        return len(ids)
 
     def get_recent_injections(
         self,
@@ -334,7 +322,7 @@ class InjectionTrackingMixin:
                 log.info("Cleaned up {} old injection records", deleted)
             return deleted
 
-    def analyze_injection_patterns(self, days: int = 7) -> dict:
+    def analyze_injection_patterns(self, days: int = 7, *, include_pairs: bool = True) -> dict:
         """Analyze injection patterns to identify high-value and low-utility memories.
 
         Correlates injection counts with actual usage to identify:
@@ -400,26 +388,29 @@ class InjectionTrackingMixin:
                 if not row["is_hot"] and injection_count >= 5 and utility_score >= 0.3:
                     candidates_for_promotion.append(entry)
 
-            # Find co-injected pairs (memories that appear together within same minute)
-            co_injected = conn.execute(
-                """
+            # Find co-injected pairs (memories that appear together in one delivery batch)
+            co_injected = (
+                conn.execute(
+                    """
                 SELECT
                     a.memory_id as memory_a,
                     b.memory_id as memory_b,
                     COUNT(*) as co_occurrence
                 FROM injection_log a
-                JOIN injection_log b ON a.resource = b.resource
+                JOIN injection_log b ON a.batch_id = b.batch_id
                     AND a.memory_id < b.memory_id
                     AND a.injected_at >= datetime('now', ?)
                     AND b.injected_at >= datetime('now', ?)
-                    AND abs(julianday(a.injected_at) - julianday(b.injected_at)) < 0.0007
                 GROUP BY a.memory_id, b.memory_id
                 HAVING COUNT(*) >= 3
                 ORDER BY co_occurrence DESC
                 LIMIT 10
                 """,
-                (f"-{days} days", f"-{days} days"),
-            ).fetchall()
+                    (f"-{days} days", f"-{days} days"),
+                ).fetchall()
+                if include_pairs
+                else []
+            )
 
             co_pairs = [
                 {
@@ -461,7 +452,7 @@ class InjectionTrackingMixin:
         """
         from memory_mcp.models import PromotionSource
 
-        analysis = self.analyze_injection_patterns(days)
+        analysis = self.analyze_injection_patterns(days, include_pairs=False)
         actions = {
             "dry_run": dry_run,
             "promoted": [],
@@ -517,87 +508,30 @@ class InjectionTrackingMixin:
         self,
         response_text: str,
         window_hours: int = AUTO_MARK_WINDOW_HOURS,
+        *,
+        session_id: str | None = None,
         project_id: str | None = None,
     ) -> int:
-        """Auto-mark recently injected memories as used based on a response.
-
-        Finds memories injected within the trailing window, and for each one
-        extracts distinctive tokens (see `distinctive_tokens`) from its
-        content. A memory is considered "used" if at least one of its
-        distinctive tokens appears (case-insensitively) in `response_text`.
-        Matched memories get `used_count` incremented, `last_used_at` set to
-        now, and Bayesian `utility_score` recomputed — at most once per call.
-
-        Args:
-            response_text: The response text to search for distinctive
-                token matches.
-            window_hours: How many hours back to look for injections.
-            project_id: Optional project filter (matches project + global).
-
-        Returns:
-            Number of memories marked as used.
-        """
-        response_lower = response_text.lower()
-
+        """Credit each matching memory's most recent exposure in this client session."""
+        if not session_id:
+            return 0
+        response = response_text.casefold()
         with self.transaction() as conn:
-            if project_id:
-                rows = conn.execute(
-                    """
-                    SELECT DISTINCT m.id, m.content
-                    FROM injection_log i
-                    JOIN memories m ON m.id = i.memory_id
-                    WHERE i.injected_at >= datetime('now', ?)
-                      AND (i.project_id = ? OR i.project_id IS NULL)
-                    """,
-                    (f"-{window_hours} hours", project_id),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT DISTINCT m.id, m.content
-                    FROM injection_log i
-                    JOIN memories m ON m.id = i.memory_id
-                    WHERE i.injected_at >= datetime('now', ?)
-                    """,
-                    (f"-{window_hours} hours",),
-                ).fetchall()
-
-            matched_ids = []
-            for row in rows:
-                tokens = distinctive_tokens(row["content"])
-                if any(token.lower() in response_lower for token in tokens):
-                    matched_ids.append(row["id"])
-
-            if not matched_ids:
-                return 0
-
-            conn.executemany(
-                """
-                UPDATE memories
-                SET used_count = used_count + 1,
-                    last_used_at = CURRENT_TIMESTAMP,
-                    utility_score = MIN(1.0, CAST(used_count + 2 AS REAL) / (retrieved_count + 4))
-                WHERE id = ?
-                """,
-                [(mid,) for mid in matched_ids],
+            rows = conn.execute(
+                """SELECT m.content, MAX(i.id) AS exposure
+                   FROM injection_log i JOIN memories m ON m.id=i.memory_id
+                   WHERE i.session_id=? AND i.batch_id IS NOT NULL
+                     AND (i.project_id IS NULL OR i.project_id IS ?)
+                     AND (m.project_id IS NULL OR m.project_id IS ?)
+                     AND i.injected_at >= datetime('now', ?)
+                   GROUP BY m.id""",
+                (session_id, project_id, project_id, f"-{window_hours} hours"),
+            ).fetchall()
+            return sum(
+                credit(conn, row["exposure"], "inferred")
+                for row in rows
+                if any(token.casefold() in response for token in distinctive_tokens(row["content"]))
             )
-
-            if self.settings.retrieval_tracking_enabled:
-                # The hot cache's recent-recalls slot reads retrieval_events
-                # alone, and a hook injection never writes one, so without
-                # this row a used memory never reaches the next injection.
-                query_hash = content_hash(response_text)
-                conn.executemany(
-                    """
-                    INSERT INTO retrieval_events
-                        (query_hash, memory_id, similarity, was_used)
-                    VALUES (?, ?, 1.0, 1)
-                    """,
-                    [(query_hash, mid) for mid in matched_ids],
-                )
-
-        log.info("Auto-marked {} memories as used (window={}h)", len(matched_ids), window_hours)
-        return len(matched_ids)
 
     def get_injection_overview(self) -> dict:
         """Return today/week counts and all-time counts grouped by resource."""

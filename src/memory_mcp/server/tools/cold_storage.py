@@ -141,7 +141,7 @@ def remember(
         session_id,
         type(session_id).__name__,
     )
-    effective_session_id = session_id or get_current_session_id()
+    effective_session_id = get_current_session_id(session_id)
     log.debug("remember() effective_session_id={}", effective_session_id)
 
     memory_id, is_new = storage.store_memory(
@@ -247,6 +247,9 @@ def recall(
         bool,
         Field(description="Include related memories from knowledge graph for top results"),
     ] = False,
+    session_id: Annotated[
+        str | None, Field(description="Client session ID from SessionStart")
+    ] = None,
     expand_relations: Annotated[
         bool | None,
         Field(
@@ -311,8 +314,8 @@ def recall(
     scope = Scope(scope.owners, tuple(memory_types or ()))
 
     log.info(
-        "recall() called: query='{}' mode={} limit={} threshold={} project={}",
-        query[:50],
+        "recall() called: query_length={} mode={} limit={} threshold={} project={}",
+        len(query),
         mode,
         limit,
         threshold,
@@ -330,6 +333,7 @@ def recall(
         memory_types=memory_types,
         expand_relations=expand_relations,
         scope=scope,
+        session_id=get_current_session_id(session_id),
         project_id=project_id,
     )
     elapsed_ms = (time.perf_counter() - start_time) * 1000
@@ -346,30 +350,9 @@ def recall(
         gated_count=result.gated_count,
         hot_hit=hot_hit,
         threshold=effective_threshold,
-        query_preview=query,
         mode=effective_mode,
         elapsed_ms=elapsed_ms,
     )
-
-    # Record retrieval events for quality tracking (RAG-inspired)
-    if result.memories:
-        memory_ids = [m.id for m in result.memories]
-        similarities = [m.similarity or 0.0 for m in result.memories]
-        storage.record_retrieval_event(query, memory_ids, similarities)
-
-        # Log injection for feedback loop analysis
-        session_id = get_current_session_id()
-        storage.log_injections_batch(
-            memory_ids=memory_ids,
-            resource="recall",
-            session_id=session_id,
-            project_id=project_id,
-        )
-
-        # Auto-mark as used if enabled (assumes recalled = used)
-        if settings.retrieval_auto_mark_used:
-            for memory_id in memory_ids:
-                storage.mark_retrieval_used(memory_id, feedback="auto")
 
     # Fetch related memories if requested (for top 3 results)
     related_list: list[RelatedMemoryResponse] | None = None

@@ -104,6 +104,9 @@ class MaintenanceMixin:
         penalized_ids = self.penalize_low_utility_memories()
         stamps_cleaned = self.cleanup_old_injection_stamps(retention_days=7)
 
+        self.cleanup_old_injections()
+        self.cleanup_old_retrieval_events()
+        self.cleanup_old_audit_logs()
         self.vacuum()
         self.analyze()
 

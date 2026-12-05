@@ -208,7 +208,7 @@ class TrustMixin:
         with self._connection() as conn:
             row = conn.execute(
                 """SELECT is_hot, access_count, trust_score, importance_score,
-                          last_accessed_at, category, retrieved_count, used_count
+                          last_accessed_at, category, exposure_count, retrieved_count, used_count
                    FROM memories WHERE id = ?""",
                 (memory_id,),
             ).fetchone()
@@ -273,7 +273,7 @@ class TrustMixin:
 
             # Helpfulness gate: use Bayesian helpfulness to avoid cold-start trap
             # New memories get benefit of doubt via prior; heavily-retrieved-but-unused fail
-            retrieved_count = row["retrieved_count"] or 0
+            retrieved_count = max(row["exposure_count"], row["retrieved_count"] or 0)
             used_count = row["used_count"] or 0
             bayesian_helpfulness = get_bayesian_helpfulness(used_count, retrieved_count)
             min_helpfulness = 0.20  # Bayesian threshold (stricter than raw 25% due to prior)

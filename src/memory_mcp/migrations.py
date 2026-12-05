@@ -507,6 +507,26 @@ def migrate_memory_identity(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE memories SET content_hash=? WHERE id=?", (key, mid))
 
 
+def migrate_feedback(conn: sqlite3.Connection) -> None:
+    add_column_if_missing(conn, "memories", "exposure_count", "INTEGER DEFAULT 0")
+    add_column_if_missing(conn, "injection_log", "batch_id", "TEXT")
+    add_column_if_missing(conn, "injection_log", "credit", "TEXT")
+    add_column_if_missing(
+        conn,
+        "injection_log",
+        "event_id",
+        "INTEGER REFERENCES retrieval_events(id) ON DELETE SET NULL",
+    )
+    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS injection_batch
+                    ON injection_log(batch_id,memory_id)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS injection_session
+                    ON injection_log(session_id,memory_id,id)""")
+    # Historical attribution is ambiguous. Preserve counts and bound the denominator.
+    conn.execute("""UPDATE memories SET exposure_count=max(used_count, retrieved_count),
+                    utility_score=(used_count+1.0)/(max(used_count,retrieved_count)+4)
+                    WHERE exposure_count=0""")
+
+
 # Retired mining/working-set migrations (8, 13, 17–19) need no new tables.
 # Preserve existing history. The trust initialization at version 3 needs settings.
 MIGRATIONS = {
@@ -523,6 +543,7 @@ MIGRATIONS = {
     15: migrate_v14_to_v15,
     16: migrate_v15_to_v16,
     20: migrate_memory_identity,
+    21: migrate_feedback,
 }
 SCHEMA_VERSION = max(MIGRATIONS)
 
