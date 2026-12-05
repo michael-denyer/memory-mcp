@@ -8,11 +8,10 @@ from memory_mcp.helpers import parse_memory_type
 from memory_mcp.responses import (
     error_response,
 )
-from memory_mcp.server.app import mcp, storage
+from memory_mcp.server.app import get_storage
 from memory_mcp.storage import MemoryType
 
 
-@mcp.tool
 def end_session(
     session_id: Annotated[str, Field(description="Session ID to end")],
     promote_top: Annotated[
@@ -39,6 +38,7 @@ def end_session(
 
     Use this at the end of a conversation to preserve valuable learnings.
     """
+    storage = get_storage()
     ptype = MemoryType.PROJECT
     if promote_type:
         ptype = parse_memory_type(promote_type)

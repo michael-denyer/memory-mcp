@@ -1060,13 +1060,13 @@ class TestResourceInjectionNames:
 
         settings = Settings(db_path=tmp_path / "test.db", promoted_resource_enabled=True)
         test_storage = Storage(settings)
-        monkeypatch.setattr(server.app, "storage", test_storage)
-        monkeypatch.setattr(server.app, "settings", settings)
+        state = server.app.Runtime(test_storage)
+        monkeypatch.setattr(server.app, "runtime", lambda: state)
 
         memory_id, _ = test_storage.store_memory("Deploys go through helm", MemoryType.PROJECT)
         test_storage.promote_to_hot(memory_id)
 
-        server.promoted_memories_resource()
+        server.app.promoted_memories_resource()
 
         try:
             with test_storage._connection() as conn:

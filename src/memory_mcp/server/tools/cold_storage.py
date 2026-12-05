@@ -24,10 +24,8 @@ from memory_mcp.server.app import (
     get_auto_project_id,
     get_current_session_id,
     get_promotion_suggestions,
+    get_storage,
     log,
-    mcp,
-    settings,
-    storage,
 )
 from memory_mcp.storage import MemorySource, MemoryType, RecallMode
 
@@ -74,7 +72,6 @@ def build_recall_response(
     )
 
 
-@mcp.tool
 def remember(
     content: Annotated[str, Field(description="The content to remember")],
     memory_type: Annotated[
@@ -102,6 +99,8 @@ def remember(
     ] = None,
 ) -> dict:
     """Store a new memory. Returns the memory ID."""
+    storage = get_storage()
+    settings = storage.settings
     log.debug(
         "remember() called: type={} category={} tags={} session={}",
         memory_type,
@@ -167,7 +166,6 @@ def remember(
         )
 
 
-@mcp.tool
 def recall(
     query: Annotated[str, Field(description="Search query for semantic similarity")],
     mode: Annotated[
@@ -213,6 +211,8 @@ def recall(
     Returns memories with confidence level and hallucination-prevention guidance.
     """
     # Parse mode
+    storage = get_storage()
+    settings = storage.settings
     recall_mode = parse_recall_mode(mode)
     if mode is not None and recall_mode is None:
         valid = [m.value for m in RecallMode]
@@ -317,17 +317,16 @@ def recall(
     return build_recall_response(result, related_memories=related_list)
 
 
-@mcp.tool
 def forget(
     memory_id: Annotated[int, Field(description="ID of memory to delete")],
 ) -> dict:
     """Delete a memory permanently."""
+    storage = get_storage()
     if storage.delete_memory(memory_id):
         return success_response(f"Deleted memory #{memory_id}")
     return error_response(f"Memory #{memory_id} not found")
 
 
-@mcp.tool
 def list_memories(
     limit: Annotated[int, Field(description="Maximum results")] = 20,
     offset: Annotated[int, Field(description="Skip first N results")] = 0,
@@ -335,6 +334,7 @@ def list_memories(
 ) -> list[MemoryResponse] | dict:
     """List stored memories with pagination."""
     # Validate pagination parameters
+    storage = get_storage()
     if offset < 0:
         return error_response("offset must be >= 0")
     if limit < 1:
@@ -350,8 +350,8 @@ def list_memories(
     return [memory_to_response(m) for m in memories]
 
 
-@mcp.tool
 def memory_stats() -> StatsResponse:
     """Get memory statistics."""
+    storage = get_storage()
     stats = storage.get_stats()
     return StatsResponse(**stats)

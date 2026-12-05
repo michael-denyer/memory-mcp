@@ -11,8 +11,7 @@ from memory_mcp.storage import Storage
 
 
 def test_bootstrap_root_controls_owner_and_file_access(tmp_path, temp_settings, monkeypatch):
-    from memory_mcp.server import mcp
-    from memory_mcp.server.tools import seeding
+    from memory_mcp.server import create_server
 
     root = tmp_path / "selected"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
@@ -31,10 +30,9 @@ def test_bootstrap_root_controls_owner_and_file_access(tmp_path, temp_settings, 
     assert len(json.loads(result.stdout)["errors"]) == 1
 
     storage = Storage(temp_settings)
-    monkeypatch.setattr(seeding, "storage", storage)
 
     async def exercise():
-        async with Client(mcp) as client:
+        async with Client(create_server(storage)) as client:
             res = await client.call_tool(
                 "bootstrap_project",
                 {

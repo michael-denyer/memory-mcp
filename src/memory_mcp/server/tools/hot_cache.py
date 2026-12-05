@@ -15,10 +15,9 @@ from memory_mcp.responses import (
     memory_to_response,
     success_response,
 )
-from memory_mcp.server.app import mcp, storage
+from memory_mcp.server.app import get_storage
 
 
-@mcp.tool
 def hot_cache_status() -> HotCacheResponse:
     """Show current hot cache contents, stats, and observability metrics.
 
@@ -30,6 +29,7 @@ def hot_cache_status() -> HotCacheResponse:
     - effectiveness: Value metrics (hit rate, tool calls saved, most/least used)
     - avg_hot_score: Average hot score of items (for LRU ranking)
     """
+    storage = get_storage()
     stats = storage.get_hot_cache_stats()
     hot_memories = storage.get_promoted_memories()
     cache_metrics = storage.get_hot_cache_metrics()
@@ -67,29 +67,28 @@ def hot_cache_status() -> HotCacheResponse:
     )
 
 
-@mcp.tool
 def promote(
     memory_id: Annotated[int, Field(description="ID of memory to promote to hot cache")],
 ) -> dict:
     """Manually promote a memory to hot cache for instant recall."""
+    storage = get_storage()
     if storage.promote_to_hot(memory_id):
         record_hot_cache_change(promoted=True)
         return success_response(f"Memory #{memory_id} promoted to hot cache")
     return error_response(f"Failed to promote memory #{memory_id}")
 
 
-@mcp.tool
 def demote(
     memory_id: Annotated[int, Field(description="ID of memory to remove from hot cache")],
 ) -> dict:
     """Remove a memory from hot cache (keeps in cold storage)."""
+    storage = get_storage()
     if storage.demote_from_hot(memory_id):
         record_hot_cache_change(demoted=True)
         return success_response(f"Memory #{memory_id} demoted from hot cache")
     return error_response(f"Failed to demote memory #{memory_id}")
 
 
-@mcp.tool
 def pin(
     memory_id: Annotated[int, Field(description="ID of hot memory to pin")],
 ) -> dict:
@@ -98,16 +97,17 @@ def pin(
     Pinned memories stay in hot cache even when space is needed for new items.
     Only works on memories already in hot cache.
     """
+    storage = get_storage()
     if storage.pin_memory(memory_id):
         return success_response(f"Memory #{memory_id} pinned (won't be auto-evicted)")
     return error_response(f"Failed to pin memory #{memory_id} (not in hot cache or not found)")
 
 
-@mcp.tool
 def unpin(
     memory_id: Annotated[int, Field(description="ID of memory to unpin")],
 ) -> dict:
     """Unpin a memory, making it eligible for auto-eviction from hot cache."""
+    storage = get_storage()
     if storage.unpin_memory(memory_id):
         return success_response(f"Memory #{memory_id} unpinned")
     return error_response(f"Failed to unpin memory #{memory_id}")

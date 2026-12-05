@@ -10,17 +10,14 @@ from memory_mcp.storage import MemoryType, Storage
 
 
 def test_mcp_delivery_and_bound_session(temp_settings, monkeypatch):
-    from memory_mcp.server import app
-    from memory_mcp.server.tools import cold_storage, retrieval
+    from memory_mcp.server import create_server
 
     s = Storage(temp_settings)
-    for module in (app, cold_storage, retrieval):
-        monkeypatch.setattr(module, "storage", s)
     monkeypatch.setenv("MEMORY_MCP_DB_PATH", str(s.db_path))
     query = "use the magic_widget coordinator"
 
     async def call():
-        async with Client(app.mcp) as client:
+        async with Client(create_server(s)) as client:
             await client.call_tool("remember", {"content": query, "session_id": "client"})
             reply = await client.call_tool("recall", {"query": query, "session_id": "client"})
             assert len(reply.structured_content["memories"]) == 1

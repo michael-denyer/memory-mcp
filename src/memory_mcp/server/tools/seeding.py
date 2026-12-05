@@ -7,10 +7,7 @@ from pydantic import Field
 from memory_mcp.config import find_bootstrap_files
 from memory_mcp.helpers import parse_memory_type
 from memory_mcp.responses import BootstrapResponse
-from memory_mcp.server.app import (
-    mcp,
-    storage,
-)
+from memory_mcp.server.app import get_storage
 from memory_mcp.storage import MemoryType
 
 
@@ -27,7 +24,6 @@ def _empty_bootstrap_response(
     )
 
 
-@mcp.tool
 def bootstrap_project(
     root_path: Annotated[
         str,
@@ -71,6 +67,7 @@ def bootstrap_project(
     - Binary files: Skipped with warning
     - All content already exists: Returns memories_skipped count
     """
+    storage = get_storage()
     from pathlib import Path
 
     root = Path(root_path).expanduser().resolve()

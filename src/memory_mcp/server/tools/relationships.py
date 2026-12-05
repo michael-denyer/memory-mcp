@@ -11,7 +11,7 @@ from memory_mcp.responses import (
     memory_to_response,
     relation_to_response,
 )
-from memory_mcp.server.app import mcp, storage
+from memory_mcp.server.app import get_storage
 from memory_mcp.storage import RelationType
 
 
@@ -28,7 +28,6 @@ def invalid_relation_type_error() -> dict:
     return error_response(f"Invalid relation_type. Use: {[t.value for t in RelationType]}")
 
 
-@mcp.tool
 def link_memories(
     from_memory_id: Annotated[int, Field(description="Source memory ID")],
     to_memory_id: Annotated[int, Field(description="Target memory ID")],
@@ -54,6 +53,7 @@ def link_memories(
     - "API endpoint details" -[elaborates]-> "API overview"
     - "Project notes" -[mentions]-> "PostgreSQL" (entity extraction)
     """
+    storage = get_storage()
     rel_type = parse_relation_type(relation_type)
     if rel_type is None:
         return invalid_relation_type_error()
@@ -68,7 +68,6 @@ def link_memories(
     return relation_to_response(relation)
 
 
-@mcp.tool
 def get_related_memories(
     memory_id: Annotated[int, Field(description="Memory ID to find relationships for")],
     relation_type: Annotated[
@@ -90,6 +89,7 @@ def get_related_memories(
     Returns related memories along with their relationship information.
     Use this to explore the knowledge graph around a specific concept.
     """
+    storage = get_storage()
     if direction not in ("outgoing", "incoming", "both"):
         return error_response("Invalid direction. Use: 'outgoing', 'incoming', or 'both'")
 

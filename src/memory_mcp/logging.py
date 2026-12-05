@@ -142,7 +142,6 @@ def record_recall(
     gated_count: int,
     hot_hit: bool,
     threshold: float,
-    query_preview: str | None = None,
     mode: str | None = None,
     elapsed_ms: float | None = None,
 ) -> None:
@@ -154,7 +153,6 @@ def record_recall(
         gated_count: Number of results below threshold (not returned).
         hot_hit: Whether any result came from hot cache.
         threshold: Similarity threshold used for gating.
-        query_preview: First 80 chars of query (for debugging).
         mode: Recall mode (precision/balanced/exploratory).
         elapsed_ms: Time taken for recall operation in milliseconds.
     """
@@ -169,7 +167,7 @@ def record_recall(
     log = get_logger("metrics")
 
     # Build log message with optional context
-    preview = f'"{query_preview[:80]}"' if query_preview else f"({query_length} chars)"
+    preview = f"({query_length} chars)"
     mode_str = mode or "balanced"
     elapsed_str = f" elapsed={elapsed_ms:.1f}ms" if elapsed_ms is not None else ""
 
