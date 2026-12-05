@@ -333,6 +333,7 @@ def recall(
         mode=recall_mode,
         memory_types=memory_types,
         expand_relations=expand_relations,
+        include_related=include_related,
         scope=scope,
         session_id=get_current_session_id(session_id),
         project_id=project_id,
@@ -355,22 +356,14 @@ def recall(
         elapsed_ms=elapsed_ms,
     )
 
-    # Fetch related memories if requested (for top 3 results)
-    related_list: list[RelatedMemoryResponse] | None = None
-    if include_related and result.memories:
-        related_list = []
-        seen_ids: set[int] = {m.id for m in result.memories}  # Avoid duplicates
-        for memory in result.memories[:3]:  # Only top 3 to limit response size
-            related = storage.get_related(memory.id)
-            for rel_memory, relation in related:
-                if rel_memory.id not in seen_ids and scope.contains(rel_memory):
-                    seen_ids.add(rel_memory.id)
-                    related_list.append(
-                        RelatedMemoryResponse(
-                            memory=memory_to_response(rel_memory),
-                            relationship=relation_to_response(relation),
-                        )
-                    )
+    related_list = None
+    if result.related is not None:
+        related_list = [
+            RelatedMemoryResponse(
+                memory=memory_to_response(memory), relationship=relation_to_response(edge)
+            )
+            for memory, edge in result.related
+        ]
 
     return build_recall_response(result, related_memories=related_list)
 

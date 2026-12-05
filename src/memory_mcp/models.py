@@ -239,6 +239,7 @@ class RecallResult:
     gated_count: int  # How many results filtered by threshold
     mode: RecallMode | None = None  # Mode used for this recall
     guidance: str | None = None  # Hallucination prevention guidance
+    related: list[tuple[Memory, MemoryRelation]] | None = None
 
 
 @dataclass

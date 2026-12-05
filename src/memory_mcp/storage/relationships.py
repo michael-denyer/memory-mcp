@@ -13,9 +13,10 @@ from memory_mcp.models import (
     MemoryRelation,
     RelationType,
 )
+from memory_mcp.scope import ALL_PROJECTS, Scope
 from memory_mcp.storage.audit import _record_audit
 from memory_mcp.storage.core import Database
-from memory_mcp.storage.reader import get_memory
+from memory_mcp.storage.reader import _rows_to_memories
 
 log = get_logger("storage.relationships")
 
@@ -153,93 +154,59 @@ def get_related(
     memory_id: int,
     relation_type: RelationType | None = None,
     direction: str = "both",
+    *,
+    scope: Scope = ALL_PROJECTS,
 ) -> list[tuple[Memory, MemoryRelation]]:
-    """Get memories related to a given memory.
-
-    Args:
-        memory_id: The memory to find relationships for
-        relation_type: Filter by relationship type (optional)
-        direction: "outgoing" (from this memory), "incoming" (to this memory), or "both"
-
-    Returns:
-        List of (related_memory, relationship) tuples.
-    """
-    results: list[tuple[Memory, MemoryRelation]] = []
-
+    """Fetch visible neighbors and hydrate their tags in a batch."""
+    predicate, bindings = scope.sql()
+    if relation_type:
+        predicate += " AND r.relation_type = ?"
+        bindings += (relation_type.value,)
     with db._connection() as conn:
-        queries: list[tuple[str, tuple[int, ...] | tuple[int, str], str]] = []
+        rows: list[sqlite3.Row] = []
+        for way, source, target in (
+            ("outgoing", "from_memory_id", "to_memory_id"),
+            ("incoming", "to_memory_id", "from_memory_id"),
+        ):
+            if direction not in ("both", way):
+                continue
+            rows.extend(
+                conn.execute(
+                    f"""SELECT m.*, r.id AS edge_id, r.from_memory_id, r.to_memory_id,
+                           r.relation_type, r.created_at AS linked_at
+                    FROM memory_relationships r JOIN memories m ON m.id=r.{target}
+                    WHERE r.{source}=? AND {predicate} ORDER BY r.id""",
+                    (memory_id, *bindings),
+                )
+            )
+        memories = _rows_to_memories(db, rows, conn)
+    return [
+        (
+            memory,
+            MemoryRelation(
+                id=row["edge_id"],
+                from_memory_id=row["from_memory_id"],
+                to_memory_id=row["to_memory_id"],
+                relation_type=RelationType(row["relation_type"]),
+                created_at=datetime.fromisoformat(row["linked_at"]),
+            ),
+        )
+        for memory, row in zip(memories, rows, strict=True)
+    ]
 
-        if direction in ("outgoing", "both"):
-            # Relationships FROM this memory
-            if relation_type:
-                queries.append(
-                    (
-                        """
-                        SELECT r.*, 'outgoing' as direction
-                        FROM memory_relationships r
-                        WHERE r.from_memory_id = ? AND r.relation_type = ?
-                        """,
-                        (memory_id, relation_type.value),
-                        "to_memory_id",
-                    )
-                )
-            else:
-                queries.append(
-                    (
-                        """
-                        SELECT r.*, 'outgoing' as direction
-                        FROM memory_relationships r
-                        WHERE r.from_memory_id = ?
-                        """,
-                        (memory_id,),
-                        "to_memory_id",
-                    )
-                )
 
-        if direction in ("incoming", "both"):
-            # Relationships TO this memory
-            if relation_type:
-                queries.append(
-                    (
-                        """
-                        SELECT r.*, 'incoming' as direction
-                        FROM memory_relationships r
-                        WHERE r.to_memory_id = ? AND r.relation_type = ?
-                        """,
-                        (memory_id, relation_type.value),
-                        "from_memory_id",
-                    )
-                )
-            else:
-                queries.append(
-                    (
-                        """
-                        SELECT r.*, 'incoming' as direction
-                        FROM memory_relationships r
-                        WHERE r.to_memory_id = ?
-                        """,
-                        (memory_id,),
-                        "from_memory_id",
-                    )
-                )
-
-        for query, params, related_id_col in queries:
-            rows = conn.execute(query, params).fetchall()
-            for row in rows:
-                related_id = row[related_id_col]
-                relation = MemoryRelation(
-                    id=row["id"],
-                    from_memory_id=row["from_memory_id"],
-                    to_memory_id=row["to_memory_id"],
-                    relation_type=RelationType(row["relation_type"]),
-                    created_at=datetime.fromisoformat(row["created_at"]),
-                )
-                # Fetch the related memory
-                memory = get_memory(db, related_id)
-                if memory:
-                    results.append((memory, relation))
-
-    return results
+def related_context(
+    db: Database, memories: list[Memory], scope: Scope
+) -> list[tuple[Memory, MemoryRelation]]:
+    """Supplement the first three hits without repeating any delivered ID."""
+    seen = {m.id for m in memories}
+    related = []
+    for hit in memories[:3]:
+        for memory, edge in get_related(db, hit.id, scope=scope):
+            if memory.id not in seen:
+                seen.add(memory.id)
+                related.append((memory, edge))
+    return related
 
 
 def get_relationship(
@@ -382,11 +349,13 @@ def get_graph_data(db: Database, limit: int = 100) -> dict:
 
         edges_rows = conn.execute(
             """
+            WITH nodes AS (SELECT value AS id FROM json_each(?))
             SELECT from_memory_id, to_memory_id, relation_type
             FROM memory_relationships
-            LIMIT ?
+            WHERE from_memory_id IN nodes AND to_memory_id IN nodes
+            ORDER BY id LIMIT ?
             """,
-            (limit * 2,),
+            (json.dumps([n["id"] for n in nodes_rows]), limit * 2),
         ).fetchall()
 
     nodes = [
