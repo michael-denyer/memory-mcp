@@ -334,7 +334,8 @@ class SearchMixin:
 
         query_embedding = self._embedding_engine.embed(query)
 
-        with self._connection() as conn:
+        with self.transaction() as conn:
+            self._validate_vector_space(conn)
             # Build query with optional type and project filters
             # Include all Memory fields for accurate response mapping
             base_select = """
@@ -506,7 +507,6 @@ class SearchMixin:
                 # Track for auto-promotion check (if not already hot)
                 if not memory.is_hot:
                     memory_ids_to_check.append(memory.id)
-            conn.commit()
 
         # Check for auto-promotion outside the transaction
         for memory_id in memory_ids_to_check:

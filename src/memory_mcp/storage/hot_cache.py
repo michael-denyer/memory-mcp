@@ -28,38 +28,16 @@ class HotCacheMixin:
     """Mixin providing hot cache methods for Storage."""
 
     # Type stub for attribute defined in Storage.__init__
-    _hot_cache_metrics: HotCacheMetrics | None
-
-    def _ensure_hot_cache_metrics(self) -> HotCacheMetrics:
-        """Ensure hot cache metrics are loaded (lazy initialization from DB)."""
-        if self._hot_cache_metrics is None:
-            with self._connection() as conn:
-                row = conn.execute(
-                    "SELECT value FROM metadata WHERE key = 'hot_cache_metrics'"
-                ).fetchone()
-                if row:
-                    data = json.loads(row["value"])
-                    self._hot_cache_metrics = HotCacheMetrics(
-                        hits=data.get("hits", 0),
-                        misses=data.get("misses", 0),
-                        evictions=data.get("evictions", 0),
-                        promotions=data.get("promotions", 0),
-                    )
-                else:
-                    self._hot_cache_metrics = HotCacheMetrics()
-        return self._hot_cache_metrics
-
-    def _save_hot_cache_metrics(self) -> None:
-        """Persist hot cache metrics to metadata table."""
-        metrics = self._ensure_hot_cache_metrics()
-        with self.transaction() as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO metadata (key, value)
-                VALUES ('hot_cache_metrics', ?)
-                """,
-                (json.dumps(metrics.to_dict()),),
-            )
+    @staticmethod
+    def _increment_metric(conn: sqlite3.Connection, name: str) -> None:
+        path = f"$.{name}"
+        conn.execute(
+            """INSERT INTO metadata (key, value) VALUES ('hot_cache_metrics', json_object(?,1))
+               ON CONFLICT(key) DO UPDATE SET value=json_set(
+                   value, ?, COALESCE(json_extract(value, ?), 0)+1
+               )""",
+            (name, path, path),
+        )
 
     def cache_scope(self, project_id: str | None, *, automatic: bool = False) -> Scope:
         if self.settings.project_filter_hot_cache and (
@@ -154,22 +132,26 @@ class HotCacheMixin:
 
     def record_hot_cache_hit(self) -> None:
         """Record a hot cache hit (resource was read with content)."""
-        self._ensure_hot_cache_metrics().hits += 1
-        self._save_hot_cache_metrics()
+        with self.transaction() as conn:
+            self._increment_metric(conn, "hits")
 
     def record_hot_cache_miss(self) -> None:
         """Record a hot cache miss (resource was read but empty)."""
-        self._ensure_hot_cache_metrics().misses += 1
-        self._save_hot_cache_metrics()
+        with self.transaction() as conn:
+            self._increment_metric(conn, "misses")
 
     def get_hot_cache_metrics(self) -> HotCacheMetrics:
         """Get current hot cache metrics."""
-        return self._ensure_hot_cache_metrics()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM metadata WHERE key='hot_cache_metrics'"
+            ).fetchone()
+            return HotCacheMetrics(**json.loads(row[0])) if row else HotCacheMetrics()
 
     def get_promoted_stats(self) -> dict:
         """Get promoted memories statistics including metrics and computed values."""
         promoted = self.get_promoted_memories()
-        metrics = self._ensure_hot_cache_metrics().to_dict()
+        metrics = self.get_hot_cache_metrics().to_dict()
 
         # Compute average hot score
         avg_score = 0.0
@@ -260,8 +242,7 @@ class HotCacheMixin:
                     "UPDATE memories SET is_hot = 0, promotion_source = NULL WHERE id = ?",
                     (evict_id,),
                 )
-                self._ensure_hot_cache_metrics().evictions += 1
-                self._save_hot_cache_metrics()
+                self._increment_metric(conn, "evictions")
                 # Eviction indicates cache pressure - log as warning
                 log.warning(
                     "Evicted memory id={} from hot cache (cache pressure, {} items)",
@@ -280,8 +261,7 @@ class HotCacheMixin:
             )
             promoted = cursor.rowcount > 0
             if promoted:
-                self._ensure_hot_cache_metrics().promotions += 1
-                self._save_hot_cache_metrics()
+                self._increment_metric(conn, "promotions")
                 # Manual promotions are user actions (INFO), auto-promotions are routine (DEBUG)
                 if promotion_source == PromotionSource.MANUAL:
                     log.info(
@@ -340,7 +320,7 @@ class HotCacheMixin:
         demoted_ids = []
         base_demotion_days = self.settings.demotion_days
 
-        with self._connection() as conn:
+        with self.transaction() as conn:
             # Fetch all non-pinned hot memories with their category and last access
             rows = conn.execute(
                 """
@@ -366,33 +346,33 @@ class HotCacheMixin:
                         (row["id"], category, effective_demotion_days, days_since_access)
                     )
 
-        # Demote each (outside the read transaction)
-        for memory_id, category, effective_days, days_since in stale_candidates:
-            if self.demote_from_hot(memory_id):
-                demoted_ids.append(memory_id)
-                log.info(
-                    "Auto-demoted stale memory id={} (category={}, days={}, threshold={})",
-                    memory_id,
-                    category,
-                    days_since,
-                    effective_days,
-                )
+            # Demote each (outside the read transaction)
+            for memory_id, category, effective_days, days_since in stale_candidates:
+                if self.demote_from_hot(memory_id):
+                    demoted_ids.append(memory_id)
+                    log.info(
+                        "Auto-demoted stale memory id={} (category={}, days={}, threshold={})",
+                        memory_id,
+                        category,
+                        days_since,
+                        effective_days,
+                    )
 
-        # Record summary audit entry for batch demotion
-        if demoted_ids:
-            with self.transaction() as conn:
-                self._record_audit(
-                    conn,
-                    AuditOperation.DEMOTE_STALE,
-                    details=json.dumps(
-                        {
-                            "count": len(demoted_ids),
-                            "memory_ids": demoted_ids,
-                            "base_demotion_days": base_demotion_days,
-                            "note": "Category-aware thresholds applied",
-                        }
-                    ),
-                )
+            # Record summary audit entry for batch demotion
+            if demoted_ids:
+                with self.transaction() as conn:
+                    self._record_audit(
+                        conn,
+                        AuditOperation.DEMOTE_STALE,
+                        details=json.dumps(
+                            {
+                                "count": len(demoted_ids),
+                                "memory_ids": demoted_ids,
+                                "base_demotion_days": base_demotion_days,
+                                "note": "Category-aware thresholds applied",
+                            }
+                        ),
+                    )
 
         return demoted_ids
 

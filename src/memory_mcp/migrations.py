@@ -12,7 +12,6 @@ from memory_mcp.logging import get_logger
 log = get_logger("migrations")
 
 # Current schema version - increment when making breaking changes
-SCHEMA_VERSION = 20
 
 SCHEMA = """
 -- Schema version tracking
@@ -508,36 +507,31 @@ def migrate_memory_identity(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE memories SET content_hash=? WHERE id=?", (key, mid))
 
 
+# Retired mining/working-set migrations (8, 13, 17–19) need no new tables.
+# Preserve existing history. The trust initialization at version 3 needs settings.
+MIGRATIONS = {
+    2: migrate_v1_to_v2,
+    4: migrate_v3_to_v4,
+    5: migrate_v4_to_v5,
+    6: migrate_v5_to_v6,
+    7: migrate_v6_to_v7,
+    9: migrate_v8_to_v9,
+    10: migrate_v9_to_v10,
+    11: migrate_v10_to_v11,
+    12: migrate_v11_to_v12,
+    14: migrate_v13_to_v14,
+    15: migrate_v14_to_v15,
+    16: migrate_v15_to_v16,
+    20: migrate_memory_identity,
+}
+SCHEMA_VERSION = max(MIGRATIONS)
+
+
 def run_migrations(conn: sqlite3.Connection, from_version: int, settings: Settings) -> None:
-    """Run schema migrations from from_version to SCHEMA_VERSION."""
-    if from_version < 2:
-        migrate_v1_to_v2(conn)
-    if from_version < 3:
-        migrate_v2_to_v3(conn, settings)
-    if from_version < 4:
-        migrate_v3_to_v4(conn)
-    if from_version < 5:
-        migrate_v4_to_v5(conn)
-    if from_version < 6:
-        migrate_v5_to_v6(conn)
-    if from_version < 7:
-        migrate_v6_to_v7(conn)
-    if from_version < 9:
-        migrate_v8_to_v9(conn)
-    if from_version < 10:
-        migrate_v9_to_v10(conn)
-    if from_version < 11:
-        migrate_v10_to_v11(conn)
-    if from_version < 12:
-        migrate_v11_to_v12(conn)
-    if from_version < 14:
-        migrate_v13_to_v14(conn)
-    if from_version < 15:
-        migrate_v14_to_v15(conn)
-    if from_version < 16:
-        migrate_v15_to_v16(conn)
-    if from_version < 20:
-        migrate_memory_identity(conn)
+    migrations = {**MIGRATIONS, 3: lambda db: migrate_v2_to_v3(db, settings)}
+    for version in sorted(migrations):
+        if version > from_version:
+            migrations[version](conn)
 
 
 def check_schema_version(conn: sqlite3.Connection) -> None:

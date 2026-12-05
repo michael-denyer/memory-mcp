@@ -182,16 +182,13 @@ class SentenceTransformerProvider(BaseEmbeddingProvider):
 
             log.info("Loading embedding model: {}", self._model_name)
             device_kwargs = {} if self._device is None else {"device": self._device}
-            self._model = SentenceTransformer(self._model_name, **device_kwargs)
-
-            # Verify dimension matches
-            actual_dim = self._model.get_embedding_dimension()
+            model = SentenceTransformer(self._model_name, **device_kwargs)
+            actual_dim = model.get_embedding_dimension()
             if actual_dim != self._expected_dim:
-                log.warning(
-                    "Model dimension {} != expected {}. Update MEMORY_MCP_EMBEDDING_DIM.",
-                    actual_dim,
-                    self._expected_dim,
+                raise ValueError(
+                    f"Model dimension {actual_dim} differs from expected {self._expected_dim}"
                 )
+            self._model = model
         return self._model
 
     def embed(self, text: str) -> np.ndarray:

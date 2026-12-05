@@ -6,7 +6,10 @@ import json
 import os
 import sqlite3
 
+import numpy as np
+
 from memory_mcp.logging import get_logger
+from memory_mcp.migrations import get_vector_schema
 from memory_mcp.models import AuditOperation, MemoryType, TrustReason
 
 log = get_logger("storage.maintenance")
@@ -111,7 +114,7 @@ class MaintenanceMixin:
                     """
                     SELECT id FROM memories
                     WHERE memory_type = ?
-                      AND is_hot = 0
+                      AND is_hot = 0 AND is_pinned = 0
                       AND (last_accessed_at IS NULL
                            OR last_accessed_at < datetime('now', ?))
                       AND created_at < datetime('now', ?)
@@ -121,9 +124,8 @@ class MaintenanceMixin:
 
                 stale_ids = [row["id"] for row in rows]
 
-            # Delete outside transaction to avoid long locks
-            for memory_id in stale_ids:
-                self.delete_memory(memory_id)
+                for memory_id in stale_ids:
+                    self.delete_memory(memory_id)
 
             if stale_ids:
                 deleted_counts[mem_type.value] = len(stale_ids)
@@ -190,107 +192,74 @@ class MaintenanceMixin:
         with self.transaction() as conn:
             self._set_embedding_model_info(conn, model, dimension)
 
+    def _replace_index(self, conn: sqlite3.Connection) -> dict:
+        count = conn.execute("SELECT COUNT(*) FROM memory_vectors").fetchone()[0]
+        dim = self.settings.embedding_dim
+        model = self.settings.embedding_model
+        conn.execute("DROP TABLE memory_vectors")
+        conn.execute(get_vector_schema(dim))
+        self._set_embedding_model_info(conn, model, dim)
+        return {"vectors_cleared": count, "new_dimension": dim, "new_model": model}
+
     def clear_vectors(self) -> dict:
-        """Clear all vectors from the database.
-
-        Drops and recreates the vector table with current dimension.
-        Memories are preserved but will have no vectors until rebuild.
-
-        Returns:
-            Stats about vectors cleared.
-        """
-        with self.transaction() as conn:
-            # Count existing vectors
-            count = conn.execute("SELECT COUNT(*) FROM memory_vectors").fetchone()[0]
-
-            # Drop and recreate with current dimension
-            # Use same schema as original (implicit rowid) for JOIN compatibility
-            conn.execute("DROP TABLE IF EXISTS memory_vectors")
-            dim = self.settings.embedding_dim
-            conn.execute(
-                f"""
-                CREATE VIRTUAL TABLE memory_vectors USING vec0(
-                    embedding FLOAT[{dim}]
-                )
-                """
-            )
-
-            # Update stored model info (using internal method to avoid nested transaction)
-            model = self.settings.embedding_model
-            self._set_embedding_model_info(conn, model, dim)
-
-            log.info("Cleared {} vectors, recreated table with dimension {}", count, dim)
-
-            return {
-                "vectors_cleared": count,
-                "new_dimension": dim,
-                "new_model": model,
-            }
+        """Explicitly reset the index without removing memories."""
+        with self._repair_connection() as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._replace_index(conn)
 
     def rebuild_vectors(self, batch_size: int = 100) -> dict:
-        """Rebuild all vectors by re-embedding memories.
-
-        Clears existing vectors and re-embeds all memories with the current
-        embedding model. This is useful when changing embedding models or
-        fixing dimension mismatches.
-
-        Args:
-            batch_size: Number of memories to embed per batch.
-
-        Returns:
-            Stats about the rebuild operation.
-        """
-        # First clear existing vectors
-        clear_result = self.clear_vectors()
-
-        # Get all memories that need embedding
-        with self.transaction() as conn:
-            memories = conn.execute("SELECT id, content FROM memories").fetchall()
-
-        total = len(memories)
-        embedded = 0
-        errors = 0
-
-        # Process in batches
-        for i in range(0, total, batch_size):
-            batch = memories[i : i + batch_size]
-            memory_ids = [m[0] for m in batch]
-            contents = [m[1] for m in batch]
-
+        """Embed a private snapshot, then replace the live index in one write."""
+        if batch_size <= 0:
+            raise ValueError("Batch size must be positive")
+        with self._repair_connection() as conn:
+            conn.execute("""CREATE TEMP TABLE rebuild (
+                id INTEGER PRIMARY KEY, content TEXT, content_hash TEXT, vector BLOB
+            )""")
             try:
-                embeddings = self._embedding_engine.embed_batch(contents)
+                with conn:
+                    conn.execute("""INSERT INTO rebuild(id, content, content_hash)
+                                    SELECT id, content, content_hash FROM memories""")
+                total = self._stage_vectors(conn, batch_size)
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    changed = conn.execute("""
+                        SELECT 1 FROM memories m LEFT JOIN rebuild r ON m.id=r.id
+                        WHERE r.id IS NULL OR m.content_hash IS NOT r.content_hash
+                            OR m.content IS NOT r.content
+                        UNION ALL
+                        SELECT 1 FROM rebuild r LEFT JOIN memories m ON m.id=r.id
+                        WHERE m.id IS NULL LIMIT 1
+                    """).fetchone()
+                    if changed:
+                        raise RuntimeError("Memories changed during rebuild. Retry the operation.")
+                    result = self._replace_index(conn)
+                    conn.execute("""INSERT INTO memory_vectors(rowid, embedding)
+                                    SELECT id, vector FROM rebuild""")
+            finally:
+                conn.execute("DROP TABLE temp.rebuild")
+        return {**result, "memories_total": total, "memories_embedded": total, "memories_failed": 0}
 
-                with self.transaction() as conn:
-                    for memory_id, embedding in zip(memory_ids, embeddings):
-                        # Delete any existing vector first (vec0 doesn't support INSERT OR REPLACE)
-                        conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (memory_id,))
+    def _stage_vectors(self, conn: sqlite3.Connection, batch_size: int) -> int:
+        total = 0
+        with conn:
+            rows = conn.execute("SELECT id, content FROM rebuild ORDER BY id")
+            try:
+                while batch := rows.fetchmany(batch_size):
+                    vectors = self._embedding_engine.embed_batch([row["content"] for row in batch])
+                    for row, vector in zip(batch, vectors, strict=True):
+                        vector = np.asarray(vector, dtype=np.float32)
+                        if (
+                            vector.shape != (self.settings.embedding_dim,)
+                            or not np.isfinite(vector).all()
+                        ):
+                            raise ValueError(f"Invalid vector for memory {row['id']}")
                         conn.execute(
-                            "INSERT INTO memory_vectors (rowid, embedding) VALUES (?, ?)",
-                            (memory_id, embedding.tobytes()),
+                            "UPDATE rebuild SET vector=? WHERE id=?", (vector.tobytes(), row["id"])
                         )
-                embedded += len(batch)
-            except Exception as e:
-                log.error("Failed to embed batch starting at {}: {}", i, e)
-                errors += len(batch)
-
-            if (i + batch_size) % 500 == 0 or i + batch_size >= total:
-                log.info("Rebuild progress: {}/{} memories", min(i + batch_size, total), total)
-
-        log.info(
-            "Vector rebuild complete: {} embedded, {} errors out of {} total",
-            embedded,
-            errors,
-            total,
-        )
-
-        return {
-            "vectors_cleared": clear_result["vectors_cleared"],
-            "memories_total": total,
-            "memories_embedded": embedded,
-            "memories_failed": errors,
-            "new_dimension": clear_result["new_dimension"],
-            "new_model": clear_result["new_model"],
-        }
+                    total += len(batch)
+            finally:
+                rows.close()
+        return total
 
     def penalize_low_utility_memories(self, min_retrievals: int = 5) -> list[int]:
         """Apply trust penalty to memories with poor helpfulness.
