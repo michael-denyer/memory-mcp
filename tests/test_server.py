@@ -865,13 +865,14 @@ class TestRegisteredTools:
     """Tests for the MCP tool surface."""
 
     def test_registered_tool_names_are_exactly_the_kept_set(self):
-        """The server registers only the sixteen supported tools."""
+        """The server registers only the seventeen supported tools."""
         import asyncio
 
         from memory_mcp.server.app import mcp
 
         expected = {
             "remember",
+            "update_memory",
             "recall",
             "forget",
             "list_memories",

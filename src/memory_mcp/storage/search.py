@@ -310,6 +310,7 @@ class SearchMixin:
         memory_types: list[MemoryType] | None = None,
         expand_relations: bool | None = None,
         project_id: str | None = None,
+        read_only: bool = False,
     ) -> RecallResult:
         """Semantic search with confidence gating and composite ranking.
 
@@ -535,50 +536,52 @@ class SearchMixin:
             # Take top results and update access counts and retrieved_count
             memories = candidates[:effective_limit]
             memory_ids_to_check = []
-            for memory in memories:
-                conn.execute(
-                    """
-                    UPDATE memories
-                    SET access_count = access_count + 1,
-                        retrieved_count = retrieved_count + 1,
-                        last_accessed_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    """,
-                    (memory.id,),
-                )
-                # Track for auto-promotion check (if not already hot)
-                if not memory.is_hot:
-                    memory_ids_to_check.append(memory.id)
-            conn.commit()
-
-        # Check for auto-promotion outside the transaction
-        for memory_id in memory_ids_to_check:
-            self.check_auto_promote(memory_id)
-
-        # Record access sequences for predictive cache (if enabled)
-        if self.settings.predictive_cache_enabled and len(memories) >= 2:
-            memory_ids = [m.id for m in memories]
-            for i in range(len(memory_ids) - 1):
-                self.record_access_sequence(memory_ids[i], memory_ids[i + 1])
-
-        # Auto-warm hot cache with predicted next memories (based on top result)
-        if self.settings.predictive_cache_enabled and memories:
-            self.warm_predicted_cache(memories[0].id)
-
-        # Auto-strengthen trust for high-similarity matches (confidence-weighted)
-        if self.settings.trust_auto_strengthen_on_recall:
-            for memory in memories:
-                if (
-                    memory.similarity
-                    and memory.similarity >= self.settings.trust_high_similarity_threshold
-                ):
-                    # Confidence-weighted: similarity scales the boost
-                    self.adjust_trust(
-                        memory.id,
-                        reason=TrustReason.HIGH_SIMILARITY_HIT,
-                        delta=self.settings.trust_high_similarity_boost,
-                        similarity=memory.similarity,
+            if not read_only:
+                for memory in memories:
+                    conn.execute(
+                        """
+                        UPDATE memories
+                        SET access_count = access_count + 1,
+                            retrieved_count = retrieved_count + 1,
+                            last_accessed_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (memory.id,),
                     )
+                    # Track for auto-promotion check (if not already hot)
+                    if not memory.is_hot:
+                        memory_ids_to_check.append(memory.id)
+                conn.commit()
+
+        if not read_only:
+            # Check for auto-promotion outside the transaction
+            for memory_id in memory_ids_to_check:
+                self.check_auto_promote(memory_id)
+
+            # Record access sequences for predictive cache (if enabled)
+            if self.settings.predictive_cache_enabled and len(memories) >= 2:
+                memory_ids = [m.id for m in memories]
+                for i in range(len(memory_ids) - 1):
+                    self.record_access_sequence(memory_ids[i], memory_ids[i + 1])
+
+            # Auto-warm hot cache with predicted next memories (based on top result)
+            if self.settings.predictive_cache_enabled and memories:
+                self.warm_predicted_cache(memories[0].id)
+
+            # Auto-strengthen trust for high-similarity matches (confidence-weighted)
+            if self.settings.trust_auto_strengthen_on_recall:
+                for memory in memories:
+                    if (
+                        memory.similarity
+                        and memory.similarity >= self.settings.trust_high_similarity_threshold
+                    ):
+                        # Confidence-weighted: similarity scales the boost
+                        self.adjust_trust(
+                            memory.id,
+                            reason=TrustReason.HIGH_SIMILARITY_HIT,
+                            delta=self.settings.trust_high_similarity_boost,
+                            similarity=memory.similarity,
+                        )
 
         # Determine confidence level based on top result's similarity
         if not memories:

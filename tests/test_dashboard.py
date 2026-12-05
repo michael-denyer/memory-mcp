@@ -314,3 +314,38 @@ class TestInjectionsPage:
         # so it can't rely on an earlier call having opened the connection.
         response = client.get("/api/injections")
         assert response.status_code == 200
+
+
+class TestDashboardHardening:
+    """Dashboard search must be read-only, mutations reject cross-origin, missing IDs 404."""
+
+    def test_search_is_read_only(self, client, dashboard_storage):
+        mid, _ = dashboard_storage.store_memory(
+            "FastAPI dashboard read-only search test", MemoryType.PROJECT
+        )
+        resp = client.get("/api/memories/search?query=FastAPI+dashboard+search")
+        assert resp.status_code == 200
+        mem = dashboard_storage.get_memory(mid)
+        assert mem.access_count == 0
+        assert mem.retrieved_count == 0
+
+    def test_cross_origin_mutation_rejected(self, client, dashboard_storage):
+        mid, _ = dashboard_storage.store_memory("Protected memory", MemoryType.PROJECT)
+        resp = client.delete(
+            f"/api/memories/{mid}",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert resp.status_code == 403
+        assert dashboard_storage.get_memory(mid) is not None
+
+        ok = client.delete(
+            f"/api/memories/{mid}",
+            headers={"Origin": "http://testserver"},
+        )
+        assert ok.status_code == 200
+        assert dashboard_storage.get_memory(mid) is None
+
+    def test_missing_memory_mutations_return_404(self, client):
+        assert client.post("/api/hot-cache/999999/pin").status_code == 404
+        assert client.post("/api/hot-cache/999999/unpin").status_code == 404
+        assert client.post("/api/memories/999999/promote").status_code == 404
