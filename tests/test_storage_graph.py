@@ -546,3 +546,37 @@ class TestAutoContradictionDetection:
         assert len(related) == 0
 
         storage.close()
+
+
+def test_potential_conflict_is_related_for_review(tmp_path):
+    """Elaborating on a fact must not create a CONTRADICTS edge; conflicting facts do."""
+    settings = Settings(
+        db_path=tmp_path / "contra.db",
+        semantic_dedup_enabled=False,
+        auto_link_enabled=False,
+        auto_detect_contradictions=True,
+        contradiction_threshold=0.5,
+    )
+    stor = Storage(settings)
+    try:
+        m1, _ = stor.store_memory(
+            "The backend database uses PostgreSQL version 14 for storage.",
+            MemoryType.PROJECT,
+        )
+        m_elab, _ = stor.store_memory(
+            "The backend database uses PostgreSQL version 14 for storage with pooling.",
+            MemoryType.PROJECT,
+        )
+        assert stor.get_related(m_elab, relation_type=RelationType.CONTRADICTS) == []
+
+        m_conflict, _ = stor.store_memory(
+            "The backend database uses MySQL version 8 for storage.",
+            MemoryType.PROJECT,
+        )
+
+        conflict_ids = [
+            m.id for m, _ in stor.get_related(m_conflict, relation_type=RelationType.RELATES_TO)
+        ]
+        assert m1 in conflict_ids
+    finally:
+        stor.close()

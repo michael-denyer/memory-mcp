@@ -9,6 +9,7 @@ import pytest
 from memory_mcp.config import Settings
 from memory_mcp.storage import (
     MemoryType,
+    RelationType,
     Storage,
 )
 
@@ -315,3 +316,94 @@ class TestMaintenanceOperations:
         assert "memory_count" in result
         assert result["memory_count"] == 1
         assert "schema_version" in result
+
+
+def test_consolidation_protects_pinned_scopes_projects_and_keeps_edges(tmp_path):
+    """Consolidation must skip pinned members, never merge across projects, and keep edges."""
+    settings = Settings(
+        db_path=tmp_path / "cons.db",
+        semantic_dedup_enabled=False,
+        auto_link_enabled=False,
+        auto_detect_contradictions=False,
+        consolidation_threshold=0.7,
+    )
+    stor = Storage(settings)
+    try:
+        # Pinned member must not be pulled into a cluster by an unpinned seed
+        unpinned, _ = stor.store_memory(
+            "Deploy service alpha using helm charts", MemoryType.PROJECT, project_id="p1"
+        )
+        pinned, _ = stor.store_memory(
+            "Deploy service alpha using helm charts today", MemoryType.PROJECT, project_id="p1"
+        )
+        stor.promote_to_hot(pinned, pin=True)
+        other_proj, _ = stor.store_memory(
+            "Deploy service alpha using helm charts", MemoryType.PROJECT, project_id="p2"
+        )
+        clusters = stor.find_consolidation_clusters()
+        assert clusters == []
+        assert stor.get_memory(pinned) is not None
+        assert stor.get_memory(other_proj) is not None
+
+        # Similar text must survive along with its original relationships
+        m_keep, _ = stor.store_memory(
+            "Cache invalidation uses Redis pubsub channel", MemoryType.PROJECT, project_id="p1"
+        )
+        m_drop, _ = stor.store_memory(
+            "Cache invalidation uses Redis pubsub channels", MemoryType.PROJECT, project_id="p1"
+        )
+        m_ext, _ = stor.store_memory(
+            "Completely unrelated architecture note", MemoryType.PROJECT, project_id="p1"
+        )
+        stor.update_access(m_keep)
+        stor.link_memories(m_drop, m_ext, RelationType.DEPENDS_ON)
+
+        res = stor.run_consolidation()
+        assert res["memories_deleted"] == 0
+        assert stor.get_memory(m_drop) is not None
+        related_ids = [
+            m.id for m, _ in stor.get_related(m_drop, relation_type=RelationType.DEPENDS_ON)
+        ]
+        assert m_ext in related_ids
+    finally:
+        stor.close()
+
+
+def test_maintenance_runs_retention_cleanups_and_throttles_hook(tmp_path):
+    """maintenance() cleans old logs/stamps/episodic rows; hook maintenance throttles."""
+    import os
+    import time
+
+    settings = Settings(db_path=tmp_path / "maint.db")
+    stor = Storage(settings)
+    try:
+        mid, _ = stor.store_memory("Old episodic scratch note", MemoryType.EPISODIC)
+        stor.log_injection(mid, resource="hook", session_id="s1")
+        stor.record_retrieval_event("q", [mid], [0.9])
+        with stor.transaction() as conn:
+            conn.execute(
+                "UPDATE memories SET created_at = datetime('now', '-30 days') WHERE id = ?",
+                (mid,),
+            )
+            conn.execute("UPDATE injection_log SET injected_at = datetime('now', '-30 days')")
+            conn.execute("UPDATE retrieval_events SET created_at = datetime('now', '-120 days')")
+
+        stamp_dir = tmp_path / "injected"
+        stamp_dir.mkdir()
+        old_stamp = stamp_dir / "old_session"
+        old_stamp.write_text("abc")
+        old_mtime = time.time() - 10 * 86400
+        os.utime(old_stamp, (old_mtime, old_mtime))
+
+        result = stor.maintenance()
+        assert result["injections_cleaned"] == 2  # Hook and recall each delivered once.
+        assert result["retrieval_events_cleaned"] == 1
+        assert result["stale_memories_deleted"] == 1
+        assert result["injection_stamps_cleaned"] == 1
+        assert not old_stamp.exists()
+
+        # Periodic hook maintenance runs once, then throttles within interval
+        assert stor.run_periodic_hook_maintenance(min_interval_seconds=3600) is True
+        assert stor.run_periodic_hook_maintenance(min_interval_seconds=3600) is False
+    finally:
+        stor.close()

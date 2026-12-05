@@ -496,3 +496,34 @@ class TestEpisodicMemory:
             assert memory.memory_type == MemoryType.EPISODIC
         finally:
             stor.close()
+
+
+def test_bootstrap_project_rejects_path_traversal_and_defaults_no_promote(tmp_path, monkeypatch):
+    from memory_mcp import server
+    from memory_mcp.server.tools import seeding
+
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    (project_dir / "README.md").write_text("# Demo\n\nUses FastAPI for HTTP handlers.\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("TOP SECRET OUTSIDE REPO")
+
+    settings = Settings(db_path=tmp_path / "boot.db")
+    stor = Storage(settings)
+    state = server.app.Runtime(stor)
+    monkeypatch.setattr(server.app, "runtime", lambda: state)
+
+    try:
+        rejected = seeding.bootstrap_project(
+            root_path=str(project_dir),
+            file_patterns=["../outside.txt"],
+        )
+        assert rejected.success is False
+        assert any("rejected" in e.lower() for e in rejected.errors)
+
+        ok = seeding.bootstrap_project(root_path=str(project_dir))
+        assert ok.success is True
+        assert ok.memories_created >= 1
+        assert ok.hot_cache_promoted == 0
+    finally:
+        stor.close()

@@ -1,6 +1,6 @@
 """Seeding tools: bootstrap_project."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -33,17 +33,17 @@ def bootstrap_project(
         list[str] | None,
         Field(
             description=(
-                "Specific files to seed. If not provided, auto-detects: "
-                "docs/README.md, README.md, CONTRIBUTING.md, ARCHITECTURE.md"
+                "Specific files relative to root_path to seed. If omitted, auto-detects: "
+                "README.md, README, CONTRIBUTING.md, docs/README.md, ARCHITECTURE.md"
             )
         ),
     ] = None,
     promote_to_hot: Annotated[
         bool,
-        Field(description="Promote all bootstrapped memories to hot cache"),
-    ] = True,
+        Field(description="Promote bootstrapped memories to hot cache (default: false)"),
+    ] = False,
     memory_type: Annotated[
-        str,
+        Literal["project", "pattern", "reference", "conversation", "episodic"],
         Field(description="Memory type for all content"),
     ] = "project",
     tags: Annotated[
@@ -84,15 +84,29 @@ def bootstrap_project(
             errors=[f"Not a directory: {root_path}"],
         )
 
-    # Determine files to process
+    # Determine files to process (reject paths escaping root_path)
     if file_patterns:
-        file_paths = [root / f for f in file_patterns]
+        file_paths = []
+        rejected: list[str] = []
+        for pattern in file_patterns:
+            candidate = root / pattern
+            if ".." in candidate.parts or not candidate.is_relative_to(root):
+                rejected.append(f"Path outside root_path rejected: {pattern}")
+                continue
+            file_paths.append(candidate)
+        if rejected and not file_paths:
+            return _empty_bootstrap_response(
+                "All provided file_patterns escaped root_path.",
+                errors=rejected,
+                success=False,
+            )
     else:
+        rejected = []
         file_paths = find_bootstrap_files(root)
 
     if not file_paths:
         return _empty_bootstrap_response(
-            "No documentation files found. Create README.md or CONTRIBUTING.md to bootstrap."
+            "No documentation files found. Create README.md or ARCHITECTURE.md to bootstrap."
         )
 
     # Validate memory type
@@ -111,5 +125,7 @@ def bootstrap_project(
         promote_to_hot=promote_to_hot,
         tags=tags,
     )
+    if rejected:
+        result["errors"] = [*rejected, *result.get("errors", [])]
 
     return BootstrapResponse(**result)

@@ -13,19 +13,7 @@ from memory_mcp import __version__
 from memory_mcp.config import get_settings
 from memory_mcp.dashboard.security import check_request
 from memory_mcp.storage import MemoryType, Storage
-from memory_mcp.storage.dashboard import (
-    _count_injections,
-    _get_injection_stats,
-    _get_injections,
-    _get_memory_relationships,
-    _get_session,
-    _get_session_memories,
-    _get_sessions,
-    get_projects,
-    graph_data,
-    memory_page,
-    stats_history,
-)
+from memory_mcp.storage.dashboard import memory_page
 
 # Template and static asset directories
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -37,6 +25,23 @@ router = APIRouter()
 
 def get_storage(request: Request) -> Storage:
     return request.app.state.storage
+
+
+def get_projects(s: Storage) -> list[dict]:
+    """Get distinct projects from memories and sessions for filtering."""
+    result = []
+    for project in s.get_distinct_projects():
+        label = project
+        if "/" in project:
+            parts = project.split("/")
+            if parts[0] == "" and len(parts) > 1:
+                label = parts[-1]
+            elif parts[0] == "github" and len(parts) >= 3:
+                label = "/".join(parts[1:])
+            else:
+                label = parts[-1]
+        result.append({"id": project, "label": label})
+    return result
 
 
 def format_bytes(size: int | float) -> str:
@@ -304,7 +309,7 @@ def api_memory_detail(memory_id: int, request: Request) -> HTMLResponse:
     memory = s.get_memory(memory_id)
     if memory is None:
         return HTMLResponse(content="")
-    relationships_out, relationships_in = _get_memory_relationships(s, memory_id)
+    relationships_out, relationships_in = s.get_memory_relationships_summary(memory_id)
     return templates.TemplateResponse(
         request,
         "partials/memory_detail.html",
@@ -351,10 +356,10 @@ def injections_page(
 ) -> HTMLResponse:
     """Injection history page."""
     s = get_storage(request)
-    injection_stats = _get_injection_stats(s)
+    injection_stats = s.get_injection_overview()
     limit = 50
-    injections = _get_injections(s, days=days, resource=resource_filter, limit=limit)
-    total = _count_injections(s, days=days, resource=resource_filter)
+    injections = s.list_injections(days=days, resource=resource_filter, limit=limit)
+    total = s.count_injections(days=days, resource=resource_filter)
     total_pages = max(1, (total + limit - 1) // limit)
 
     return templates.TemplateResponse(
@@ -384,9 +389,9 @@ def api_injections(
     """Return injections table partial."""
     s = get_storage(request)
     offset = (page - 1) * limit
-    injections = _get_injections(s, days=days, resource=resource_filter, limit=limit, offset=offset)
+    injections = s.list_injections(days=days, resource=resource_filter, limit=limit, offset=offset)
 
-    total = _count_injections(s, days=days, resource=resource_filter)
+    total = s.count_injections(days=days, resource=resource_filter)
     total_pages = max(1, (total + limit - 1) // limit)
 
     return templates.TemplateResponse(
@@ -409,7 +414,7 @@ def api_injections(
 def sessions_page(request: Request) -> HTMLResponse:
     """Sessions list page."""
     s = get_storage(request)
-    sessions = _get_sessions(s)
+    sessions = s.list_sessions_summary()
     cross_patterns = s.get_cross_session_patterns(min_sessions=2)
 
     return templates.TemplateResponse(
@@ -427,11 +432,11 @@ def sessions_page(request: Request) -> HTMLResponse:
 def session_detail_page(session_id: str, request: Request) -> HTMLResponse:
     """Session detail page."""
     s = get_storage(request)
-    session = _get_session(s, session_id)
+    session = s.get_session_summary(session_id)
     if not session:
         return HTMLResponse(content="Session not found", status_code=404)
 
-    memories = _get_session_memories(s, session_id)
+    memories = s.get_session_memory_rows(session_id)
 
     return templates.TemplateResponse(
         request,
@@ -472,12 +477,12 @@ def graph_page(request: Request) -> HTMLResponse:
 
 @router.get("/api/stats/history")
 def api_stats_history(request: Request, days: int = Query(30, ge=1, le=3650)):
-    return stats_history(get_storage(request), days)
+    return {"days": get_storage(request).get_memory_history(days)}
 
 
 @router.get("/api/graph")
 def api_graph_data(request: Request, limit: int = Query(100, ge=1, le=1000)):
-    return graph_data(get_storage(request), limit)
+    return get_storage(request).get_graph_data(limit)
 
 
 def create_app(storage: Storage | None = None) -> FastAPI:

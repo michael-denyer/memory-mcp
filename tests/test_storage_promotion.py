@@ -203,7 +203,7 @@ class TestAutoPromotion:
         memory_id, _ = stor.store_memory("PostgreSQL database configuration", MemoryType.PROJECT)
 
         # Recall it multiple times (each recall increments access_count)
-        for i in range(3):
+        for _i in range(3):
             result = stor.recall("PostgreSQL database", threshold=0.2)
             # Should find our memory
             assert len(result.memories) > 0

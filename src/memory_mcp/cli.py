@@ -7,8 +7,6 @@ import json
 import sys
 
 import click
-from rich.console import Console
-from rich.table import Table
 
 from memory_mcp.cli_hooks import hot_cache, log_response, pre_compact
 from memory_mcp.cli_imports import bootstrap, import_beads, seed
@@ -16,7 +14,29 @@ from memory_mcp.config import get_settings
 from memory_mcp.logging import get_logger
 from memory_mcp.storage import MemoryType, Storage
 
-console = Console()
+
+class _LazyConsole:
+    """Defer importing rich until a command prints formatted output."""
+
+    def __init__(self) -> None:
+        self._console = None
+
+    def __getattr__(self, name: str):
+        if self._console is None:
+            from rich.console import Console
+
+            self._console = Console()
+        return getattr(self._console, name)
+
+
+def Table(*args, **kwargs):  # noqa: N802
+    """Lazy factory for rich.table.Table."""
+    from rich.table import Table as RichTable
+
+    return RichTable(*args, **kwargs)
+
+
+console = _LazyConsole()
 log = get_logger("cli")
 
 
@@ -98,7 +118,7 @@ def db_rebuild_vectors(ctx: click.Context, batch_size: int, clear_only: bool) ->
             click.echo(json.dumps({"success": False, "error": str(e)}))
         else:
             console.print(f"[red]Error: {e}[/red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from e
     finally:
         storage.close()
 
@@ -209,9 +229,8 @@ def consolidate(
     mem_type = MemoryType(memory_type) if memory_type else None
     settings = get_settings()
 
-    if threshold is not None:
-        if not 0 <= threshold <= 1:
-            raise click.BadParameter("threshold must be between 0 and 1")
+    if threshold is not None and not 0 <= threshold <= 1:
+        raise click.BadParameter("threshold must be between 0 and 1")
 
     storage = Storage(settings)
     try:
@@ -228,7 +247,7 @@ def consolidate(
 
 
 @cli.command("dashboard")
-@click.option("--host", default="127.0.0.1", help="Host to bind to")
+@click.option("--host", default="127.0.0.1", help="Loopback IP address or localhost")
 @click.option("--port", default=8765, type=int, help="Port to bind to")
 @click.option("--reload", is_flag=True, help="Enable auto-reload for development")
 def dashboard(host: str, port: int, reload: bool) -> None:
@@ -253,7 +272,10 @@ def dashboard(host: str, port: int, reload: bool) -> None:
     console.print(f"  URL: [cyan]http://{host}:{port}[/cyan]")
     console.print("  Press Ctrl+C to stop\n")
 
-    run_dashboard(host=host, port=port, reload=reload)
+    try:
+        run_dashboard(host=host, port=port, reload=reload)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @cli.command("status")
@@ -448,7 +470,7 @@ def recategorize(
             click.echo(json.dumps({"success": False, "error": str(e)}))
         else:
             console.print(f"[red]Error: {e}[/red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from e
     finally:
         storage.close()
 

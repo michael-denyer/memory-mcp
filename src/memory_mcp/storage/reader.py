@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
@@ -14,8 +15,11 @@ from memory_mcp.models import (
     PromotionSource,
 )
 from memory_mcp.scope import Scope
-from memory_mcp.scoring import decayed_trust
+from memory_mcp.scoring import decayed_trust, ensure_utc, utc_now
 from memory_mcp.storage.core import Database
+
+if TYPE_CHECKING:
+    pass
 
 log = get_logger("storage.reader")
 
@@ -37,7 +41,9 @@ def _compute_hot_score(db: Database, access_count: int, last_accessed_at: dateti
     # Recency component with exponential decay
     recency_boost = 0.0
     if last_accessed_at:
-        days_since_access = (datetime.now() - last_accessed_at).total_seconds() / 86400
+        days_since_access = max(
+            0.0, (utc_now() - ensure_utc(last_accessed_at)).total_seconds() / 86400
+        )
         # Exponential decay: 1.0 at time 0, 0.5 at half-life, approaches 0
         recency_boost = 2 ** (-days_since_access / halflife_days) * recency_weight
 
@@ -214,8 +220,14 @@ def get_memories_by_source_log(db: Database, source_log_id: int) -> list[Memory]
         return _rows_to_memories(db, rows, conn)
 
 
-def list_scope(db: Database, project_id: str | None, memory_type: MemoryType | None) -> Scope:
-    scope = Scope.project(project_id, db.settings.project_include_global) if project_id else Scope()
+def list_scope(
+    db: Database, project_id: str | None, memory_type: MemoryType | None, *, automatic: bool = False
+) -> Scope:
+    scope = (
+        Scope.project(project_id, db.settings.project_include_global)
+        if project_id or automatic
+        else Scope()
+    )
     return Scope(scope.owners, (memory_type,) if memory_type else ())
 
 
@@ -225,18 +237,15 @@ def list_memories(
     limit: int = 20,
     offset: int = 0,
     project_id: str | None = None,
+    tag: str | None = None,
+    category: str | None = None,
+    *,
+    automatic: bool = False,
 ) -> list[Memory]:
-    """List memories with optional type and project filter and pagination.
-
-    Args:
-        memory_type: Filter by memory type
-        limit: Max memories to return
-        offset: Skip first N memories
-        project_id: Filter by project (includes global memories with NULL project_id)
-    """
+    """List memories with optional type, project, tag, and category filters."""
     with db._connection() as conn:
-        scope = list_scope(db, project_id, memory_type)
-        predicate, params = scope.sql()
+        scope = list_scope(db, project_id, memory_type, automatic=automatic)
+        predicate, params = scope.sql(tag, category)
         rows = conn.execute(
             f"SELECT m.* FROM memories m WHERE {predicate} "
             "ORDER BY created_at DESC, m.id DESC LIMIT ? OFFSET ?",
@@ -244,6 +253,62 @@ def list_memories(
         ).fetchall()
 
         return _rows_to_memories(db, rows, conn)
+
+
+def count_memories(
+    db: Database,
+    memory_type: MemoryType | None = None,
+    project_id: str | None = None,
+    tag: str | None = None,
+    category: str | None = None,
+) -> int:
+    """Use the same selection as the list query."""
+    predicate, params = list_scope(db, project_id, memory_type).sql(tag, category)
+    with db._connection() as conn:
+        return conn.execute(
+            f"SELECT COUNT(*) FROM memories m WHERE {predicate}", params
+        ).fetchone()[0]
+
+
+def get_memory_history(db: Database, days: int = 30) -> list[dict]:
+    """Get daily memory creation counts for time-series charts."""
+    with db._connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                date(created_at) as day,
+                COUNT(*) as count,
+                SUM(CASE WHEN is_hot = 1 THEN 1 ELSE 0 END) as hot_count
+            FROM memories
+            WHERE created_at >= date('now', ?)
+            GROUP BY date(created_at)
+            ORDER BY day
+            """,
+            (f"-{days} days",),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_distinct_projects(db: Database) -> list[str]:
+    """Get sorted distinct project IDs and session paths."""
+    with db._connection() as conn:
+        memory_projects = conn.execute(
+            """
+            SELECT DISTINCT project_id
+            FROM memories
+            WHERE project_id IS NOT NULL AND project_id != ''
+            """
+        ).fetchall()
+        session_projects = conn.execute(
+            """
+            SELECT DISTINCT project_path
+            FROM sessions
+            WHERE project_path IS NOT NULL AND project_path != ''
+            """
+        ).fetchall()
+    projects = {row["project_id"] for row in memory_projects}
+    projects.update(row["project_path"] for row in session_projects)
+    return sorted(projects)
 
 
 def _get_trust_decay_halflife(db: Database, memory_type: MemoryType | None) -> float:

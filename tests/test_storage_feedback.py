@@ -355,3 +355,47 @@ class TestResourceInjectionNames:
             test_storage.close()
 
         assert resources == ["promoted-memories"]
+
+
+def test_mcp_recall_increments_retrieved_count_once(tmp_path, monkeypatch):
+    """MCP recall() must not double-count retrieved_count."""
+    from memory_mcp import server
+    from memory_mcp.server.tools import cold_storage
+
+    settings = Settings(db_path=tmp_path / "rc.db", project_filter_recall=False)
+    stor = Storage(settings)
+    state = server.app.Runtime(stor)
+    monkeypatch.setattr(server.app, "runtime", lambda: state)
+
+    try:
+        mid, _ = stor.store_memory(
+            "Use pytest-randomly for test order isolation", MemoryType.PROJECT
+        )
+        resp = cold_storage.recall("pytest-randomly test order isolation", threshold=0.3)
+        assert any(m.id == mid for m in resp.memories)
+        assert stor.get_memory(mid).retrieved_count == 1
+    finally:
+        stor.close()
+
+
+def test_mark_used_memories_updates_utility_score_and_scopes_project(storage):
+    """mark_used_memories recomputes utility_score and excludes other projects."""
+    mid_a, _ = storage.store_memory(
+        "Run deploy-alpha-99 before tagging", MemoryType.PROJECT, project_id="proj/a"
+    )
+    mid_b, _ = storage.store_memory(
+        "Run deploy-alpha-99 in repo B", MemoryType.PROJECT, project_id="proj/b"
+    )
+    storage.log_injection(mid_a, resource="hook", session_id="s1", project_id="proj/a")
+    storage.log_injection(mid_b, resource="hook", session_id="s2", project_id="proj/b")
+
+    marked = storage.mark_used_memories(
+        "executed deploy-alpha-99", project_id="proj/a", session_id="s1"
+    )
+    assert marked == 1
+
+    mem_a = storage.get_memory(mid_a)
+    mem_b = storage.get_memory(mid_b)
+    assert mem_a.used_count == 1
+    assert mem_a.utility_score == pytest.approx((1 + 1) / (1 + 4))
+    assert mem_b.used_count == 0

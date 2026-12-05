@@ -18,6 +18,9 @@ def test_documented_tools_and_parameters_match_registry():
     assert len(rows) == len(expected)
     assert documented == expected
 
+    api = (ROOT / "docs/API.md").read_text()
+    assert set(re.findall(r"^#### `(\w+)`", api, re.M)) == set(expected)
+
     skill = (ROOT / ".claude/skills/test-memory/SKILL.md").read_text()
     assert set(re.findall(r"`([a-z_]+)`", skill)) == set(expected)
     commands = list((ROOT / "commands").glob("*.md"))

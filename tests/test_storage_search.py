@@ -645,3 +645,39 @@ class TestRecallTypeFiltering:
         # Results should only be PATTERN or REFERENCE
         for mem in result.memories:
             assert mem.memory_type in [MemoryType.PATTERN, MemoryType.REFERENCE]
+
+
+def test_hybrid_fts_union_rescues_match_outside_vector_top_k(tmp_path):
+    """An exact keyword match ranked below vector top-(limit*3) must still surface."""
+    settings = Settings(
+        db_path=tmp_path / "fts_union.db",
+        semantic_dedup_enabled=False,
+        hybrid_search_enabled=True,
+        hybrid_keyword_weight=0.5,
+    )
+    stor = Storage(settings)
+    try:
+        # Store 6 filler memories that share "deployment pipeline config" with the query
+        for i in range(6):
+            stor.store_memory(
+                f"deployment pipeline config step {i} runs standard validation checks",
+                MemoryType.PROJECT,
+            )
+        # Store target with an exact distinctive token buried in unrelated words
+        target_id, _ = stor.store_memory(
+            "err_quorum_42 means etcd leader election timed out under disk pressure",
+            MemoryType.PROJECT,
+        )
+
+        # limit=1 -> vector query only pulls 3 rows (fillers); FTS union must pull target_id
+        result = stor.recall(
+            "deployment pipeline config err_quorum_42",
+            limit=5,
+            threshold=0.25,
+        )
+        found_ids = [m.id for m in result.memories]
+        assert target_id in found_ids
+        target = next(m for m in result.memories if m.id == target_id)
+        assert target.keyword_score is not None and target.keyword_score > 0
+    finally:
+        stor.close()

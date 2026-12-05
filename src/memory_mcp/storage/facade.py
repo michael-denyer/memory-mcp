@@ -58,9 +58,14 @@ class Storage(Database):
     analyze_injection_patterns = injection_tracking.analyze_injection_patterns
     improve_hot_cache_from_injections = injection_tracking.improve_hot_cache_from_injections
     mark_used_memories = injection_tracking.mark_used_memories
+    get_injection_overview = injection_tracking.get_injection_overview
+    count_injections = injection_tracking.count_injections
+    list_injections = injection_tracking.list_injections
 
     vacuum = upkeep.vacuum
     analyze = upkeep.analyze
+    cleanup_old_injection_stamps = upkeep.cleanup_old_injection_stamps
+    run_periodic_hook_maintenance = upkeep.run_periodic_hook_maintenance
     maintenance = upkeep.maintenance
     _get_retention_days = upkeep._get_retention_days
     cleanup_stale_memories = upkeep.cleanup_stale_memories
@@ -73,6 +78,7 @@ class Storage(Database):
     classify_category = memory_crud.classify_category
     recategorize = memory_crud.recategorize
     store_memory = memory_crud.store_memory
+    update_memory = memory_crud.update_memory
     delete_memory = memory_crud.delete_memory
     update_access = memory_crud.update_access
     get_stats = memory_crud.get_stats
@@ -88,6 +94,9 @@ class Storage(Database):
     get_memories_by_source_log = reader.get_memories_by_source_log
     list_scope = reader.list_scope
     list_memories = reader.list_memories
+    count_memories = reader.count_memories
+    get_memory_history = reader.get_memory_history
+    get_distinct_projects = reader.get_distinct_projects
     _get_trust_decay_halflife = reader._get_trust_decay_halflife
 
     link_memories = relationships.link_memories
@@ -95,6 +104,8 @@ class Storage(Database):
     get_related = relationships.get_related
     get_relationship = relationships.get_relationship
     get_relationship_stats = relationships.get_relationship_stats
+    get_memory_relationships_summary = relationships.get_memory_relationships_summary
+    get_graph_data = relationships.get_graph_data
 
     record_retrieval_event = retrieval.record_retrieval_event
     mark_retrieval_used = retrieval.mark_retrieval_used
@@ -111,6 +122,9 @@ class Storage(Database):
     _update_session_activity = sessions._update_session_activity
     create_or_get_session = sessions.create_or_get_session
     get_session = sessions.get_session
+    list_sessions_summary = sessions.list_sessions_summary
+    get_session_summary = sessions.get_session_summary
+    get_session_memory_rows = sessions.get_session_memory_rows
     get_session_memories = sessions.get_session_memories
     get_cross_session_patterns = sessions.get_cross_session_patterns
     end_session = sessions.end_session

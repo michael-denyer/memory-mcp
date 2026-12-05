@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from memory_mcp.logging import get_logger, get_promotion_rejection_summary
 from memory_mcp.models import (
@@ -16,9 +15,13 @@ from memory_mcp.models import (
     PromotionSource,
 )
 from memory_mcp.scope import Scope
+from memory_mcp.scoring import ensure_utc, utc_now
 from memory_mcp.storage.audit import _record_audit
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.reader import _compute_hot_score, _rows_to_memories
+
+if TYPE_CHECKING:
+    import numpy as np
 
 log = get_logger("storage.hot_cache")
 
@@ -107,6 +110,8 @@ def get_embeddings_for_memories(db: Database, memory_ids: list[int]) -> dict[int
     """
     if not memory_ids:
         return {}
+
+    import numpy as np
 
     with db._connection() as conn:
         placeholders = ",".join("?" * len(memory_ids))
@@ -313,7 +318,7 @@ def demote_stale_hot_memories(db: Database) -> list[int]:
     if not db.settings.auto_demote:
         return []
 
-    from memory_mcp.categories import get_demotion_multiplier
+    from memory_mcp.categorization import get_demotion_multiplier
 
     demoted_ids = []
     base_demotion_days = db.settings.demotion_days
@@ -338,7 +343,7 @@ def demote_stale_hot_memories(db: Database) -> list[int]:
             effective_demotion_days = int(base_demotion_days * multiplier)
 
             # Check if stale based on effective threshold
-            days_since_access = (datetime.now() - last_activity).days
+            days_since_access = max(0, (utc_now() - ensure_utc(last_activity)).days)
             if days_since_access >= effective_demotion_days:
                 stale_candidates.append(
                     (row["id"], category, effective_demotion_days, days_since_access)

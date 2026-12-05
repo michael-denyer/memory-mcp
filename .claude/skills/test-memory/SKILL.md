@@ -14,6 +14,7 @@ by the server. Consult [the reference](../../../docs/REFERENCE.md#tools) for par
 1. Use `memory_stats` to establish the initial count. Use `remember` to save two
    similar rules with different numbers. Repeat the first rule. Check with
    `list_memories` that both distinct records survive and the repeat reuses its ID.
+   Use `update_memory` to change the tags and verify both IDs are unchanged.
 2. Use `recall` to find a rule, then call `mark_memory_used` twice on the same
    delivery. Verify only one use was credited.
 3. Use `promote`, `pin` and `hot_cache_status` to check promotion and pin state.

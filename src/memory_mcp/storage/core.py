@@ -1,15 +1,15 @@
 """Database lifecycle and transaction ownership."""
 
+from __future__ import annotations
+
 import sqlite3
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
-
-import sqlite_vec
+from typing import TYPE_CHECKING
 
 from memory_mcp.config import Settings, ensure_data_dir, get_settings
-from memory_mcp.embeddings import EmbeddingEngine, EmbeddingProvider
 from memory_mcp.logging import get_logger
 from memory_mcp.migrations import (
     SCHEMA,
@@ -19,7 +19,14 @@ from memory_mcp.migrations import (
     get_vector_schema,
     run_migrations,
 )
-from memory_mcp.ml_classification import EmbeddingClassifier, get_classifier
+
+if TYPE_CHECKING:
+    from memory_mcp.embeddings import EmbeddingEngine as EmbeddingEngineType
+    from memory_mcp.embeddings import EmbeddingProvider
+    from memory_mcp.ml_classification import EmbeddingClassifier
+
+# Resolved lazily on first embedding call; kept at module scope so tests can patch it.
+EmbeddingEngine: type[EmbeddingEngineType] | None = None
 
 log = get_logger("storage")
 
@@ -42,11 +49,16 @@ class Database:
         """Settings-aware embedding engine, built on first use.
 
         Deferred so that SQL-only callers such as the hot-cache hook never pay
-        the model load.
+        the model or numpy import cost.
         """
         with self._lock:
             if self._embedding_engine_instance is None:
-                self._embedding_engine_instance = EmbeddingEngine(self.settings)
+                engine_cls = EmbeddingEngine
+                if engine_cls is None:
+                    from memory_mcp.embeddings import EmbeddingEngine as _EmbeddingEngine
+
+                    engine_cls = _EmbeddingEngine
+                self._embedding_engine_instance = engine_cls(self.settings)
             return self._embedding_engine_instance
 
     @property
@@ -54,6 +66,8 @@ class Database:
         return self.settings.db_path
 
     def _open(self, *, repair: bool = False) -> sqlite3.Connection:
+        import sqlite_vec
+
         ensure_data_dir(self.settings)
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
         try:
@@ -190,5 +204,7 @@ class Database:
     def _classifier(self) -> EmbeddingClassifier:
         with self._lock:
             if self._classifier_instance is None:
+                from memory_mcp.ml_classification import get_classifier
+
                 self._classifier_instance = get_classifier(self._embedding_engine)
             return self._classifier_instance

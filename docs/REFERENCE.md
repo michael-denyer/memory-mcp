@@ -29,7 +29,8 @@ Use the same client session ID on each request that accepts one, including feedb
 | `remember(content, memory_type, tags, category, session_id)` | Store a fact or update the matching exact record. |
 | `recall(query, mode, limit, threshold, memory_type, include_related, session_id, expand_relations)` | Rank and deliver visible memories. |
 | `forget(memory_id)` | Delete one memory. |
-| `list_memories(limit, offset, memory_type)` | Browse stored records. |
+| `update_memory(memory_id, content, tags, category, memory_type)` | Edit one memory in place. |
+| `list_memories(limit, offset, memory_type, tag, category, include_all_projects)` | Browse stored records. |
 | `memory_stats()` | Report storage statistics. |
 | `hot_cache_status()` | Inspect promoted records and metrics. |
 | `promote(memory_id)` | Add a record to the promoted set. |

@@ -6,15 +6,13 @@ import sys
 from pathlib import Path
 
 import click
-from rich.console import Console
 
 from memory_mcp.config import Settings, get_settings
-from memory_mcp.helpers import format_hot_cache_for_injection
+from memory_mcp.formatting import format_hot_cache_for_injection
 from memory_mcp.logging import get_logger
 from memory_mcp.project import get_current_project_id
 from memory_mcp.storage import MemoryType, Storage
 
-console = Console()
 log = get_logger("cli")
 
 
@@ -83,9 +81,12 @@ def _print_hot_cache(force: bool, bind_session: bool) -> None:
         text = format_hot_cache_for_injection(memories, settings.hot_cache_display_max_chars)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
-        if stamp_path is not None and stamp_path.exists():
-            if stamp_path.read_text(encoding="utf-8").strip() == digest:
-                return
+        if (
+            stamp_path is not None
+            and stamp_path.exists()
+            and stamp_path.read_text(encoding="utf-8").strip() == digest
+        ):
+            return
 
         click.echo(text)
 
@@ -239,8 +240,7 @@ def log_response(ctx: click.Context) -> None:
         try:
             # The Stop hook is the only unattended caller of maintenance;
             # otherwise demotion waits for someone to invoke an MCP tool.
-            storage.demote_stale_hot_memories()
-            storage.improve_hot_cache_from_injections(dry_run=False)
+            storage.run_periodic_hook_maintenance()
         except Exception as e:  # maintenance must never fail the Stop hook
             click.echo(f"hot cache maintenance failed: {e}", err=True)
     finally:

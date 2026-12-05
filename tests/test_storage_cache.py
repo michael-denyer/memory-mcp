@@ -699,3 +699,40 @@ class TestHotCacheLRU:
         assert scores == sorted(scores, reverse=True)
         # First should be highest scorer
         assert hot_mems[0].id == ids[0]
+
+
+def test_get_hot_cache_isolates_recent_recalls_and_predictions_by_project(storage):
+    """Recent recalls and Markov predictions must not leak across projects."""
+    a1, _ = storage.store_memory("Alpha primary service", MemoryType.PROJECT, project_id="proj/a")
+    b1, _ = storage.store_memory("Beta primary service", MemoryType.PROJECT, project_id="proj/b")
+    b2, _ = storage.store_memory("Beta secondary service", MemoryType.PROJECT, project_id="proj/b")
+
+    storage.record_retrieval_event("q", [b1], [0.9])
+    storage.mark_retrieval_used(b1)
+    storage.record_access_sequence(a1, b2)
+    storage.record_retrieval_event("q2", [a1], [0.9])
+    storage.mark_retrieval_used(a1)
+
+    visible_a = {m.id for m in storage.get_hot_cache(project_id="proj/a")}
+    assert a1 in visible_a
+    assert b1 not in visible_a
+    assert b2 not in visible_a
+
+
+def test_hot_cache_metrics_atomic_across_storage_instances(tmp_path):
+    """Two Storage handles on the same DB must not overwrite each other's metrics."""
+    db = tmp_path / "shared.db"
+    s1 = Storage(Settings(db_path=db))
+    s2 = Storage(Settings(db_path=db))
+    try:
+        s1.record_hot_cache_hit()
+        s2.record_hot_cache_hit()
+        s1.record_hot_cache_miss()
+        s2.record_hot_cache_hit()
+
+        metrics = s1.get_hot_cache_metrics()
+        assert metrics.hits == 3
+        assert metrics.misses == 1
+    finally:
+        s1.close()
+        s2.close()

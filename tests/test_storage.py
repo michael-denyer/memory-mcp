@@ -9,6 +9,7 @@ from memory_mcp.config import Settings
 from memory_mcp.storage import (
     MemorySource,
     MemoryType,
+    RelationType,
     Storage,
     ValidationError,
 )
@@ -237,6 +238,7 @@ class TestSemanticDeduplication:
 
     @pytest.mark.parametrize("other", ["4318", "4317 is forbidden", "43"])
     def test_similar_facts_survive_even_at_identical_cosine(self, dedup_storage, other):
+
         s = dedup_storage
         text = "The production telemetry port is "
         vector = s._embedding_engine.embed(text)
@@ -479,7 +481,7 @@ class TestThreadSafety:
         # Run 20 concurrent writes
         with ThreadPoolExecutor(max_workers=10) as executor:
             futures = [executor.submit(write_memory, i) for i in range(20)]
-            for f in as_completed(futures):
+            for _f in as_completed(futures):
                 pass  # Wait for all
 
         assert len(errors) == 0, f"Errors during concurrent writes: {errors}"
@@ -504,7 +506,103 @@ class TestThreadSafety:
 
         with ThreadPoolExecutor(max_workers=10) as executor:
             futures = [executor.submit(mixed_operations, i) for i in range(20)]
-            for f in as_completed(futures):
+            for _f in as_completed(futures):
                 pass
 
         assert len(errors) == 0, f"Errors during concurrent ops: {errors}"
+
+
+def test_update_memory_preserves_metadata_and_graph_edges(storage):
+    m1, _ = storage.store_memory("Service runs on port 8000", MemoryType.PROJECT, tags=["ops"])
+    m2, _ = storage.store_memory("Health endpoint is /healthz", MemoryType.PROJECT)
+    storage.update_access(m1)
+    storage.promote_to_hot(m1, pin=True)
+    storage.link_memories(m1, m2, RelationType.RELATES_TO)
+
+    updated = storage.update_memory(
+        m1,
+        content="Service runs on port 8050",
+        tags=["ops", "network"],
+        category="config",
+    )
+    assert updated is not None
+    assert updated.content == "Service runs on port 8050"
+    assert set(updated.tags) == {"ops", "network"}
+    assert updated.category == "config"
+    assert updated.access_count == 1
+    assert updated.is_hot is True
+    assert updated.is_pinned is True
+    assert [m.id for m, _ in storage.get_related(m1)] == [m2]
+
+
+def test_secret_redaction_on_store_and_opt_out(tmp_path):
+    secret_text = "Use api_key=supersecretvalue12345 for staging"
+    url_with_at = "Run server at http://localhost:8000 and install @types/node"
+    db_cred = "Connect to postgres://admin:s3cr3tpass@db.internal:5432/app"
+    stor = Storage(Settings(db_path=tmp_path / "redact.db"))
+    try:
+        mid, _ = stor.store_memory(secret_text, MemoryType.PROJECT)
+        stored = stor.get_memory(mid)
+        assert "supersecretvalue12345" not in stored.content
+        assert "[REDACTED]" in stored.content
+
+        mid_url, _ = stor.store_memory(url_with_at, MemoryType.PROJECT)
+        assert stor.get_memory(mid_url).content == url_with_at
+
+        mid_db, _ = stor.store_memory(db_cred, MemoryType.PROJECT)
+        db_stored = stor.get_memory(mid_db).content
+        assert "s3cr3tpass" not in db_stored
+        assert "postgres://admin:[REDACTED]@db.internal:5432/app" in db_stored
+    finally:
+        stor.close()
+
+    stor_off = Storage(Settings(db_path=tmp_path / "noredact.db", redact_secrets=False))
+    try:
+        mid2, _ = stor_off.store_memory(secret_text, MemoryType.PROJECT)
+        assert "supersecretvalue12345" in stor_off.get_memory(mid2).content
+    finally:
+        stor_off.close()
+
+
+def test_update_memory_rejects_duplicate_content_cleanly(tmp_path, monkeypatch):
+    from memory_mcp import server
+    from memory_mcp.server.tools import cold_storage
+    from memory_mcp.storage import ValidationError
+
+    settings = Settings(db_path=tmp_path / "upd_dup.db", semantic_dedup_enabled=False)
+    stor = Storage(settings)
+    state = server.app.Runtime(stor)
+    monkeypatch.setattr(server.app, "runtime", lambda: state)
+    try:
+        m1, _ = stor.store_memory("fact alpha unique", MemoryType.PROJECT)
+        m2, _ = stor.store_memory("fact beta unique", MemoryType.PROJECT)
+        with pytest.raises(ValidationError):
+            stor.update_memory(m2, content="fact alpha unique")
+
+        resp = cold_storage.update_memory(m2, content="fact alpha unique")
+        assert resp["success"] is False
+        assert f"#{m1}" in resp["error"]
+    finally:
+        stor.close()
+
+
+def test_list_memories_filters_by_tag_and_category(storage):
+    m1, _ = storage.store_memory(
+        "Use Ruff for linting", MemoryType.PROJECT, tags=["lint"], category="convention"
+    )
+    storage.store_memory(
+        "Use pytest for testing", MemoryType.PROJECT, tags=["test"], category="decision"
+    )
+    by_tag = storage.list_memories(tag="lint")
+    assert [m.id for m in by_tag] == [m1]
+    by_cat = storage.list_memories(category="convention")
+    assert [m.id for m in by_cat] == [m1]
+
+
+def test_hybrid_classify_without_provider_falls_back_cleanly():
+    import numpy as np
+
+    import memory_mcp.ml_classification as ml_mod
+
+    vec = np.zeros(384, dtype=np.float32)
+    assert ml_mod.hybrid_classify_category("TODO: add rate limiting", embedding=vec) == "todo"
