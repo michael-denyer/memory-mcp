@@ -1,6 +1,6 @@
 """Tests for semantic clustering in display contexts."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 
@@ -35,8 +35,8 @@ def make_memory(
         promotion_source=None,
         tags=tags or [],
         access_count=1,
-        last_accessed_at=datetime.now(timezone.utc),
-        created_at=datetime.now(timezone.utc),
+        last_accessed_at=datetime.now(UTC),
+        created_at=datetime.now(UTC),
     )
 
 

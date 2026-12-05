@@ -6,8 +6,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 from memory_mcp.config import Settings
+from memory_mcp.dashboard import run_dashboard
 from memory_mcp.dashboard.app import app, get_projects
 from memory_mcp.storage import MemoryType, Storage
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.invalid"])
+def test_dashboard_rejects_network_binds(host):
+    with pytest.raises(ValueError):
+        run_dashboard(host=host)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1"])
+def test_dashboard_accepts_loopback(monkeypatch, host):
+    calls = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **opts: calls.append(opts["host"]))
+    run_dashboard(host=host)
+    assert calls == ["127.0.0.1" if host == "localhost" else host]
 
 
 @pytest.fixture
@@ -299,3 +314,38 @@ class TestInjectionsPage:
         # so it can't rely on an earlier call having opened the connection.
         response = client.get("/api/injections")
         assert response.status_code == 200
+
+
+class TestDashboardHardening:
+    """Dashboard search must be read-only, mutations reject cross-origin, missing IDs 404."""
+
+    def test_search_is_read_only(self, client, dashboard_storage):
+        mid, _ = dashboard_storage.store_memory(
+            "FastAPI dashboard read-only search test", MemoryType.PROJECT
+        )
+        resp = client.get("/api/memories/search?query=FastAPI+dashboard+search")
+        assert resp.status_code == 200
+        mem = dashboard_storage.get_memory(mid)
+        assert mem.access_count == 0
+        assert mem.retrieved_count == 0
+
+    def test_cross_origin_mutation_rejected(self, client, dashboard_storage):
+        mid, _ = dashboard_storage.store_memory("Protected memory", MemoryType.PROJECT)
+        resp = client.delete(
+            f"/api/memories/{mid}",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert resp.status_code == 403
+        assert dashboard_storage.get_memory(mid) is not None
+
+        ok = client.delete(
+            f"/api/memories/{mid}",
+            headers={"Origin": "http://testserver"},
+        )
+        assert ok.status_code == 200
+        assert dashboard_storage.get_memory(mid) is None
+
+    def test_missing_memory_mutations_return_404(self, client):
+        assert client.post("/api/hot-cache/999999/pin").status_code == 404
+        assert client.post("/api/hot-cache/999999/unpin").status_code == 404
+        assert client.post("/api/memories/999999/promote").status_code == 404

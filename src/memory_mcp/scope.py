@@ -22,11 +22,23 @@ class Scope:
             not self.types or memory.memory_type in self.types
         )
 
-    def sql(self) -> tuple[str, tuple]:
+    def sql(self, tag: str | None = None, category: str | None = None) -> tuple[str, tuple]:
         """Return a parameterized predicate for the memories alias m."""
         predicates = []
         if self.owners:
             predicates.append("(" + " OR ".join("m.project_id IS ?" for _ in self.owners) + ")")
         if self.types:
             predicates.append("m.memory_type IN (" + ",".join("?" for _ in self.types) + ")")
-        return " AND ".join(predicates) or "1", self.owners + self.types
+        params: tuple = self.owners + self.types
+        if tag:
+            predicates.append(
+                "EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id=m.id AND t.tag=?)"
+            )
+            params += (tag,)
+        if category:
+            predicates.append("m.category = ?")
+            params += (category,)
+        return " AND ".join(predicates) or "1", params
+
+
+ALL_PROJECTS = Scope()
