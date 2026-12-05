@@ -1,11 +1,10 @@
-"""Hot cache mixin for Storage class."""
+"""Hot cache."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
 from datetime import datetime
-from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -17,376 +16,388 @@ from memory_mcp.models import (
     PromotionSource,
 )
 from memory_mcp.scope import Scope
-
-if TYPE_CHECKING:
-    pass
+from memory_mcp.storage.audit import _record_audit
+from memory_mcp.storage.core import Database
+from memory_mcp.storage.reader import _compute_hot_score, _rows_to_memories
 
 log = get_logger("storage.hot_cache")
 
 
-class HotCacheMixin:
-    """Mixin providing hot cache methods for Storage."""
+def _increment_metric(conn: sqlite3.Connection, name: str) -> None:
+    path = f"$.{name}"
+    conn.execute(
+        """INSERT INTO metadata (key, value) VALUES ('hot_cache_metrics', json_object(?,1))
+           ON CONFLICT(key) DO UPDATE SET value=json_set(
+               value, ?, COALESCE(json_extract(value, ?), 0)+1
+           )""",
+        (name, path, path),
+    )
 
-    # Type stub for attribute defined in Storage.__init__
-    @staticmethod
-    def _increment_metric(conn: sqlite3.Connection, name: str) -> None:
-        path = f"$.{name}"
-        conn.execute(
-            """INSERT INTO metadata (key, value) VALUES ('hot_cache_metrics', json_object(?,1))
-               ON CONFLICT(key) DO UPDATE SET value=json_set(
-                   value, ?, COALESCE(json_extract(value, ?), 0)+1
-               )""",
-            (name, path, path),
+
+def cache_scope(db: Database, project_id: str | None, *, automatic: bool = False) -> Scope:
+    if db.settings.project_filter_hot_cache and (
+        project_id or (automatic and db.settings.project_awareness_enabled)
+    ):
+        return Scope.project(project_id, db.settings.project_include_global)
+    return Scope()
+
+
+def get_promoted_memories(
+    db: Database, project_id: str | None = None, *, scope: Scope | None = None
+) -> list[Memory]:
+    """Get all memories in hot cache, ordered for optimal injection.
+
+    Ordering prioritizes (most important first):
+    1. last_used_at (session recency - memories recently marked helpful)
+    2. decayed_trust (reliability signal with staleness penalty)
+    3. real_usage_ratio (used_count / access_count - filters auto-marked noise)
+
+    This provides cheap, non-embedding curation without per-request filtering.
+    Uses decayed trust instead of raw trust_score to prevent stale items from
+    dominating the injection despite not being used recently.
+
+    Args:
+        project_id: Optional project filter. If provided and project_filter_hot_cache
+            is enabled, returns only memories for this project (+ global if
+            project_include_global is enabled).
+    """
+
+    memories = []
+    with db._connection() as conn:
+        # Build query with optional project filter
+        predicate, params = (scope or cache_scope(db, project_id)).sql()
+        rows = conn.execute(
+            f"SELECT m.* FROM memories m WHERE is_hot=1 AND {predicate}", params
+        ).fetchall()
+
+        memories = _rows_to_memories(db, rows, conn)
+
+    # Sort by: session recency, decayed trust, real usage ratio
+    # Uses decayed trust to penalize stale items even with high raw trust
+    def sort_key(m: Memory) -> tuple:
+        last_used_ts = m.last_used_at.timestamp() if m.last_used_at else 0
+
+        # Compute decayed trust (penalizes staleness, rewards usage)
+        decayed_trust = m.trust_score_decayed
+
+        accessed = m.access_count or 1
+        real_usage_ratio = (m.used_count or 0) / accessed
+
+        return (-last_used_ts, -decayed_trust, -real_usage_ratio)
+
+    memories.sort(key=sort_key)
+    return memories
+
+
+def get_hot_memories(db: Database, project_id: str | None = None) -> list[Memory]:
+    """Alias for get_promoted_memories (backwards compatibility)."""
+    return get_promoted_memories(db, project_id=project_id)
+
+
+def get_embeddings_for_memories(db: Database, memory_ids: list[int]) -> dict[int, np.ndarray]:
+    """Get embeddings for a list of memory IDs.
+
+    Used for semantic clustering in display contexts.
+
+    Args:
+        memory_ids: List of memory IDs to fetch embeddings for.
+
+    Returns:
+        Dict mapping memory_id to embedding numpy array.
+    """
+    if not memory_ids:
+        return {}
+
+    with db._connection() as conn:
+        placeholders = ",".join("?" * len(memory_ids))
+        rows = conn.execute(
+            f"SELECT rowid, embedding FROM memory_vectors WHERE rowid IN ({placeholders})",
+            memory_ids,
+        ).fetchall()
+
+        return {row["rowid"]: np.frombuffer(row["embedding"], dtype=np.float32) for row in rows}
+
+
+def record_hot_cache_hit(db: Database) -> None:
+    """Record a hot cache hit (resource was read with content)."""
+    with db.transaction() as conn:
+        _increment_metric(conn, "hits")
+
+
+def record_hot_cache_miss(db: Database) -> None:
+    """Record a hot cache miss (resource was read but empty)."""
+    with db.transaction() as conn:
+        _increment_metric(conn, "misses")
+
+
+def get_hot_cache_metrics(db: Database) -> HotCacheMetrics:
+    """Get current hot cache metrics."""
+    with db._connection() as conn:
+        row = conn.execute("SELECT value FROM metadata WHERE key='hot_cache_metrics'").fetchone()
+        return HotCacheMetrics(**json.loads(row[0])) if row else HotCacheMetrics()
+
+
+def get_promoted_stats(db: Database) -> dict:
+    """Get promoted memories statistics including metrics and computed values."""
+    promoted = get_promoted_memories(
+        db,
+    )
+    metrics = get_hot_cache_metrics(
+        db,
+    ).to_dict()
+
+    # Compute average hot score
+    avg_score = 0.0
+    if promoted:
+        scores = [m.hot_score for m in promoted if m.hot_score is not None]
+        avg_score = sum(scores) / len(scores) if scores else 0.0
+
+    return {
+        **metrics,
+        "current_count": len(promoted),
+        "max_items": db.settings.promoted_max_items,
+        "avg_hot_score": round(avg_score, 3),
+        "pinned_count": sum(1 for m in promoted if m.is_pinned),
+        "promotion_rejections": get_promotion_rejection_summary(),
+    }
+
+
+def get_hot_cache_stats(db: Database) -> dict:
+    """Alias for get_promoted_stats (backwards compatibility)."""
+    return get_promoted_stats(
+        db,
+    )
+
+
+def _find_eviction_candidate(db: Database, conn: sqlite3.Connection) -> int | None:
+    """Find the lowest-scoring non-pinned hot memory for eviction."""
+    rows = conn.execute(
+        """
+        SELECT id, access_count, last_accessed_at
+        FROM memories
+        WHERE is_hot = 1 AND is_pinned = 0
+        """
+    ).fetchall()
+
+    if not rows:
+        return None
+
+    # Compute scores and find minimum
+    def compute_score(row: sqlite3.Row) -> tuple[int, float]:
+        last_accessed = row["last_accessed_at"]
+        last_accessed_dt = datetime.fromisoformat(last_accessed) if last_accessed else None
+        score = _compute_hot_score(db, row["access_count"], last_accessed_dt)
+        return (row["id"], score)
+
+    candidates = [compute_score(row) for row in rows]
+    return min(candidates, key=lambda x: x[1])[0]
+
+
+def promote_to_hot(
+    db: Database,
+    memory_id: int,
+    promotion_source: PromotionSource = PromotionSource.MANUAL,
+    pin: bool = False,
+) -> bool:
+    """Promote a memory to hot cache with score-based eviction.
+
+    Args:
+        memory_id: ID of memory to promote
+        promotion_source: How the memory is being promoted
+        pin: If True, memory won't be auto-evicted
+
+    Returns:
+        True if promoted successfully
+    """
+    with db.transaction() as conn:
+        # Check if already hot
+        existing = conn.execute("SELECT is_hot FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        if not existing:
+            return False
+        if existing["is_hot"]:
+            # Already hot, just update pinned status if requested
+            if pin:
+                conn.execute("UPDATE memories SET is_pinned = 1 WHERE id = ?", (memory_id,))
+            return True
+
+        # Check hot cache limit
+        hot_count = conn.execute("SELECT COUNT(*) FROM memories WHERE is_hot = 1").fetchone()[0]
+
+        if hot_count >= db.settings.promoted_max_items:
+            # Find lowest-scoring non-pinned memory to evict
+            evict_id = _find_eviction_candidate(db, conn)
+            if evict_id is None:
+                log.warning(
+                    "Cannot promote memory id={}: hot cache full and all items pinned",
+                    memory_id,
+                )
+                return False
+
+            conn.execute(
+                "UPDATE memories SET is_hot = 0, promotion_source = NULL WHERE id = ?",
+                (evict_id,),
+            )
+            _increment_metric(conn, "evictions")
+            # Eviction indicates cache pressure - log as warning
+            log.warning(
+                "Evicted memory id={} from hot cache (cache pressure, {} items)",
+                evict_id,
+                db.settings.promoted_max_items,
+            )
+
+        # Promote the memory
+        cursor = conn.execute(
+            """
+            UPDATE memories
+            SET is_hot = 1, is_pinned = ?, promotion_source = ?
+            WHERE id = ?
+            """,
+            (int(pin), promotion_source.value, memory_id),
         )
-
-    def cache_scope(self, project_id: str | None, *, automatic: bool = False) -> Scope:
-        if self.settings.project_filter_hot_cache and (
-            project_id or (automatic and self.settings.project_awareness_enabled)
-        ):
-            return Scope.project(project_id, self.settings.project_include_global)
-        return Scope()
-
-    def get_promoted_memories(
-        self, project_id: str | None = None, *, scope: Scope | None = None
-    ) -> list[Memory]:
-        """Get all memories in hot cache, ordered for optimal injection.
-
-        Ordering prioritizes (most important first):
-        1. last_used_at (session recency - memories recently marked helpful)
-        2. decayed_trust (reliability signal with staleness penalty)
-        3. real_usage_ratio (used_count / access_count - filters auto-marked noise)
-
-        This provides cheap, non-embedding curation without per-request filtering.
-        Uses decayed trust instead of raw trust_score to prevent stale items from
-        dominating the injection despite not being used recently.
-
-        Args:
-            project_id: Optional project filter. If provided and project_filter_hot_cache
-                is enabled, returns only memories for this project (+ global if
-                project_include_global is enabled).
-        """
-
-        memories = []
-        with self._connection() as conn:
-            # Build query with optional project filter
-            predicate, params = (scope or self.cache_scope(project_id)).sql()
-            rows = conn.execute(
-                f"SELECT m.* FROM memories m WHERE is_hot=1 AND {predicate}", params
-            ).fetchall()
-
-            memories = self._rows_to_memories(rows, conn)
-
-        # Sort by: session recency, decayed trust, real usage ratio
-        # Uses decayed trust to penalize stale items even with high raw trust
-        def sort_key(m: Memory) -> tuple:
-            last_used_ts = m.last_used_at.timestamp() if m.last_used_at else 0
-
-            # Compute decayed trust (penalizes staleness, rewards usage)
-            decayed_trust = m.trust_score_decayed
-
-            accessed = m.access_count or 1
-            real_usage_ratio = (m.used_count or 0) / accessed
-
-            return (-last_used_ts, -decayed_trust, -real_usage_ratio)
-
-        memories.sort(key=sort_key)
-        return memories
-
-    # Alias for backwards compatibility
-    def get_hot_memories(self, project_id: str | None = None) -> list[Memory]:
-        """Alias for get_promoted_memories (backwards compatibility)."""
-        return self.get_promoted_memories(project_id=project_id)
-
-    def get_embeddings_for_memories(self, memory_ids: list[int]) -> dict[int, np.ndarray]:
-        """Get embeddings for a list of memory IDs.
-
-        Used for semantic clustering in display contexts.
-
-        Args:
-            memory_ids: List of memory IDs to fetch embeddings for.
-
-        Returns:
-            Dict mapping memory_id to embedding numpy array.
-        """
-        if not memory_ids:
-            return {}
-
-        with self._connection() as conn:
-            placeholders = ",".join("?" * len(memory_ids))
-            rows = conn.execute(
-                f"SELECT rowid, embedding FROM memory_vectors WHERE rowid IN ({placeholders})",
-                memory_ids,
-            ).fetchall()
-
-            return {row["rowid"]: np.frombuffer(row["embedding"], dtype=np.float32) for row in rows}
-
-    def record_hot_cache_hit(self) -> None:
-        """Record a hot cache hit (resource was read with content)."""
-        with self.transaction() as conn:
-            self._increment_metric(conn, "hits")
-
-    def record_hot_cache_miss(self) -> None:
-        """Record a hot cache miss (resource was read but empty)."""
-        with self.transaction() as conn:
-            self._increment_metric(conn, "misses")
-
-    def get_hot_cache_metrics(self) -> HotCacheMetrics:
-        """Get current hot cache metrics."""
-        with self._connection() as conn:
-            row = conn.execute(
-                "SELECT value FROM metadata WHERE key='hot_cache_metrics'"
-            ).fetchone()
-            return HotCacheMetrics(**json.loads(row[0])) if row else HotCacheMetrics()
-
-    def get_promoted_stats(self) -> dict:
-        """Get promoted memories statistics including metrics and computed values."""
-        promoted = self.get_promoted_memories()
-        metrics = self.get_hot_cache_metrics().to_dict()
-
-        # Compute average hot score
-        avg_score = 0.0
+        promoted = cursor.rowcount > 0
         if promoted:
-            scores = [m.hot_score for m in promoted if m.hot_score is not None]
-            avg_score = sum(scores) / len(scores) if scores else 0.0
+            _increment_metric(conn, "promotions")
+            # Manual promotions are user actions (INFO), auto-promotions are routine (DEBUG)
+            if promotion_source == PromotionSource.MANUAL:
+                log.info(
+                    "Promoted memory id={} to hot cache (source={}, pinned={})",
+                    memory_id,
+                    promotion_source.value,
+                    pin,
+                )
+            else:
+                log.debug(
+                    "Auto-promoted memory id={} to hot cache (source={}, pinned={})",
+                    memory_id,
+                    promotion_source.value,
+                    pin,
+                )
+        return promoted
 
-        return {
-            **metrics,
-            "current_count": len(promoted),
-            "max_items": self.settings.promoted_max_items,
-            "avg_hot_score": round(avg_score, 3),
-            "pinned_count": sum(1 for m in promoted if m.is_pinned),
-            "promotion_rejections": get_promotion_rejection_summary(),
-        }
 
-    # Alias for backwards compatibility
-    def get_hot_cache_stats(self) -> dict:
-        """Alias for get_promoted_stats (backwards compatibility)."""
-        return self.get_promoted_stats()
+def demote_from_hot(db: Database, memory_id: int) -> bool:
+    """Remove a memory from hot cache (ignores pinned status)."""
+    with db.transaction() as conn:
+        cursor = conn.execute(
+            """UPDATE memories
+               SET is_hot = 0, is_pinned = 0, promotion_source = NULL
+               WHERE id = ?""",
+            (memory_id,),
+        )
+        demoted = cursor.rowcount > 0
+        if demoted:
+            _record_audit(
+                db,
+                conn,
+                AuditOperation.DEMOTE_MEMORY,
+                target_type="memory",
+                target_id=memory_id,
+            )
+            log.info("Demoted memory id={} from hot cache", memory_id)
+        return demoted
 
-    def _find_eviction_candidate(self, conn: sqlite3.Connection) -> int | None:
-        """Find the lowest-scoring non-pinned hot memory for eviction."""
+
+def demote_stale_hot_memories(db: Database) -> list[int]:
+    """Demote hot memories that haven't been accessed in demotion_days.
+
+    Skips pinned memories. Called during maintenance if auto_demote is enabled.
+    Uses created_at as fallback when last_accessed_at is NULL (newly promoted).
+
+    Temporal-scope-aware demotion:
+    - Durable memories (antipattern, landmine, convention, architecture): 2x base time
+    - Stable memories (decision, preference, lesson, constraint): base time
+    - Transient memories (context, bug, todo): 0.5x base time
+
+    Returns list of demoted memory IDs.
+    """
+    if not db.settings.auto_demote:
+        return []
+
+    from memory_mcp.categories import get_demotion_multiplier
+
+    demoted_ids = []
+    base_demotion_days = db.settings.demotion_days
+
+    with db.transaction() as conn:
+        # Fetch all non-pinned hot memories with their category and last access
         rows = conn.execute(
             """
-            SELECT id, access_count, last_accessed_at
+            SELECT id, category, COALESCE(last_accessed_at, created_at) as last_activity
             FROM memories
             WHERE is_hot = 1 AND is_pinned = 0
             """
         ).fetchall()
 
-        if not rows:
-            return None
+        stale_candidates = []
+        for row in rows:
+            category = row["category"]
+            last_activity = datetime.fromisoformat(row["last_activity"])
 
-        # Compute scores and find minimum
-        def compute_score(row: sqlite3.Row) -> tuple[int, float]:
-            last_accessed = row["last_accessed_at"]
-            last_accessed_dt = datetime.fromisoformat(last_accessed) if last_accessed else None
-            score = self._compute_hot_score(row["access_count"], last_accessed_dt)
-            return (row["id"], score)
+            # Category-aware demotion time
+            multiplier = get_demotion_multiplier(category)
+            effective_demotion_days = int(base_demotion_days * multiplier)
 
-        candidates = [compute_score(row) for row in rows]
-        return min(candidates, key=lambda x: x[1])[0]
-
-    def promote_to_hot(
-        self,
-        memory_id: int,
-        promotion_source: PromotionSource = PromotionSource.MANUAL,
-        pin: bool = False,
-    ) -> bool:
-        """Promote a memory to hot cache with score-based eviction.
-
-        Args:
-            memory_id: ID of memory to promote
-            promotion_source: How the memory is being promoted
-            pin: If True, memory won't be auto-evicted
-
-        Returns:
-            True if promoted successfully
-        """
-        with self.transaction() as conn:
-            # Check if already hot
-            existing = conn.execute(
-                "SELECT is_hot FROM memories WHERE id = ?", (memory_id,)
-            ).fetchone()
-            if not existing:
-                return False
-            if existing["is_hot"]:
-                # Already hot, just update pinned status if requested
-                if pin:
-                    conn.execute("UPDATE memories SET is_pinned = 1 WHERE id = ?", (memory_id,))
-                return True
-
-            # Check hot cache limit
-            hot_count = conn.execute("SELECT COUNT(*) FROM memories WHERE is_hot = 1").fetchone()[0]
-
-            if hot_count >= self.settings.promoted_max_items:
-                # Find lowest-scoring non-pinned memory to evict
-                evict_id = self._find_eviction_candidate(conn)
-                if evict_id is None:
-                    log.warning(
-                        "Cannot promote memory id={}: hot cache full and all items pinned",
-                        memory_id,
-                    )
-                    return False
-
-                conn.execute(
-                    "UPDATE memories SET is_hot = 0, promotion_source = NULL WHERE id = ?",
-                    (evict_id,),
-                )
-                self._increment_metric(conn, "evictions")
-                # Eviction indicates cache pressure - log as warning
-                log.warning(
-                    "Evicted memory id={} from hot cache (cache pressure, {} items)",
-                    evict_id,
-                    self.settings.promoted_max_items,
+            # Check if stale based on effective threshold
+            days_since_access = (datetime.now() - last_activity).days
+            if days_since_access >= effective_demotion_days:
+                stale_candidates.append(
+                    (row["id"], category, effective_demotion_days, days_since_access)
                 )
 
-            # Promote the memory
-            cursor = conn.execute(
-                """
-                UPDATE memories
-                SET is_hot = 1, is_pinned = ?, promotion_source = ?
-                WHERE id = ?
-                """,
-                (int(pin), promotion_source.value, memory_id),
-            )
-            promoted = cursor.rowcount > 0
-            if promoted:
-                self._increment_metric(conn, "promotions")
-                # Manual promotions are user actions (INFO), auto-promotions are routine (DEBUG)
-                if promotion_source == PromotionSource.MANUAL:
-                    log.info(
-                        "Promoted memory id={} to hot cache (source={}, pinned={})",
-                        memory_id,
-                        promotion_source.value,
-                        pin,
-                    )
-                else:
-                    log.debug(
-                        "Auto-promoted memory id={} to hot cache (source={}, pinned={})",
-                        memory_id,
-                        promotion_source.value,
-                        pin,
-                    )
-            return promoted
+        # Demote each (outside the read transaction)
+        for memory_id, category, effective_days, days_since in stale_candidates:
+            if demote_from_hot(db, memory_id):
+                demoted_ids.append(memory_id)
+                log.info(
+                    "Auto-demoted stale memory id={} (category={}, days={}, threshold={})",
+                    memory_id,
+                    category,
+                    days_since,
+                    effective_days,
+                )
 
-    def demote_from_hot(self, memory_id: int) -> bool:
-        """Remove a memory from hot cache (ignores pinned status)."""
-        with self.transaction() as conn:
-            cursor = conn.execute(
-                """UPDATE memories
-                   SET is_hot = 0, is_pinned = 0, promotion_source = NULL
-                   WHERE id = ?""",
-                (memory_id,),
-            )
-            demoted = cursor.rowcount > 0
-            if demoted:
-                self._record_audit(
+        # Record summary audit entry for batch demotion
+        if demoted_ids:
+            with db.transaction() as conn:
+                _record_audit(
+                    db,
                     conn,
-                    AuditOperation.DEMOTE_MEMORY,
-                    target_type="memory",
-                    target_id=memory_id,
+                    AuditOperation.DEMOTE_STALE,
+                    details=json.dumps(
+                        {
+                            "count": len(demoted_ids),
+                            "memory_ids": demoted_ids,
+                            "base_demotion_days": base_demotion_days,
+                            "note": "Category-aware thresholds applied",
+                        }
+                    ),
                 )
-                log.info("Demoted memory id={} from hot cache", memory_id)
-            return demoted
 
-    def demote_stale_hot_memories(self) -> list[int]:
-        """Demote hot memories that haven't been accessed in demotion_days.
+    return demoted_ids
 
-        Skips pinned memories. Called during maintenance if auto_demote is enabled.
-        Uses created_at as fallback when last_accessed_at is NULL (newly promoted).
 
-        Temporal-scope-aware demotion:
-        - Durable memories (antipattern, landmine, convention, architecture): 2x base time
-        - Stable memories (decision, preference, lesson, constraint): base time
-        - Transient memories (context, bug, todo): 0.5x base time
+def pin_memory(db: Database, memory_id: int) -> bool:
+    """Pin a hot memory so it won't be auto-evicted."""
+    with db.transaction() as conn:
+        # Only pin if already in hot cache
+        cursor = conn.execute(
+            "UPDATE memories SET is_pinned = 1 WHERE id = ? AND is_hot = 1",
+            (memory_id,),
+        )
+        pinned = cursor.rowcount > 0
+        if pinned:
+            log.info("Pinned memory id={}", memory_id)
+        return pinned
 
-        Returns list of demoted memory IDs.
-        """
-        if not self.settings.auto_demote:
-            return []
 
-        from memory_mcp.categories import get_demotion_multiplier
-
-        demoted_ids = []
-        base_demotion_days = self.settings.demotion_days
-
-        with self.transaction() as conn:
-            # Fetch all non-pinned hot memories with their category and last access
-            rows = conn.execute(
-                """
-                SELECT id, category, COALESCE(last_accessed_at, created_at) as last_activity
-                FROM memories
-                WHERE is_hot = 1 AND is_pinned = 0
-                """
-            ).fetchall()
-
-            stale_candidates = []
-            for row in rows:
-                category = row["category"]
-                last_activity = datetime.fromisoformat(row["last_activity"])
-
-                # Category-aware demotion time
-                multiplier = get_demotion_multiplier(category)
-                effective_demotion_days = int(base_demotion_days * multiplier)
-
-                # Check if stale based on effective threshold
-                days_since_access = (datetime.now() - last_activity).days
-                if days_since_access >= effective_demotion_days:
-                    stale_candidates.append(
-                        (row["id"], category, effective_demotion_days, days_since_access)
-                    )
-
-            # Demote each (outside the read transaction)
-            for memory_id, category, effective_days, days_since in stale_candidates:
-                if self.demote_from_hot(memory_id):
-                    demoted_ids.append(memory_id)
-                    log.info(
-                        "Auto-demoted stale memory id={} (category={}, days={}, threshold={})",
-                        memory_id,
-                        category,
-                        days_since,
-                        effective_days,
-                    )
-
-            # Record summary audit entry for batch demotion
-            if demoted_ids:
-                with self.transaction() as conn:
-                    self._record_audit(
-                        conn,
-                        AuditOperation.DEMOTE_STALE,
-                        details=json.dumps(
-                            {
-                                "count": len(demoted_ids),
-                                "memory_ids": demoted_ids,
-                                "base_demotion_days": base_demotion_days,
-                                "note": "Category-aware thresholds applied",
-                            }
-                        ),
-                    )
-
-        return demoted_ids
-
-    def pin_memory(self, memory_id: int) -> bool:
-        """Pin a hot memory so it won't be auto-evicted."""
-        with self.transaction() as conn:
-            # Only pin if already in hot cache
-            cursor = conn.execute(
-                "UPDATE memories SET is_pinned = 1 WHERE id = ? AND is_hot = 1",
-                (memory_id,),
-            )
-            pinned = cursor.rowcount > 0
-            if pinned:
-                log.info("Pinned memory id={}", memory_id)
-            return pinned
-
-    def unpin_memory(self, memory_id: int) -> bool:
-        """Unpin a memory, making it eligible for auto-eviction."""
-        with self.transaction() as conn:
-            cursor = conn.execute(
-                "UPDATE memories SET is_pinned = 0 WHERE id = ?",
-                (memory_id,),
-            )
-            unpinned = cursor.rowcount > 0
-            if unpinned:
-                log.info("Unpinned memory id={}", memory_id)
-            return unpinned
+def unpin_memory(db: Database, memory_id: int) -> bool:
+    """Unpin a memory, making it eligible for auto-eviction."""
+    with db.transaction() as conn:
+        cursor = conn.execute(
+            "UPDATE memories SET is_pinned = 0 WHERE id = ?",
+            (memory_id,),
+        )
+        unpinned = cursor.rowcount > 0
+        if unpinned:
+            log.info("Unpinned memory id={}", memory_id)
+        return unpinned
