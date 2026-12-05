@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from memory_mcp.embeddings import content_hash
 from memory_mcp.logging import get_logger
-from memory_mcp.models import Memory
+from memory_mcp.models import Memory, content_hash
+from memory_mcp.scoring import utc_now
 
 if TYPE_CHECKING:
     pass
@@ -44,7 +44,7 @@ class RetrievalMixin:
         event_ids = []
 
         with self.transaction() as conn:
-            for memory_id, similarity in zip(memory_ids, similarities):
+            for memory_id, similarity in zip(memory_ids, similarities, strict=True):
                 cursor = conn.execute(
                     """
                     INSERT INTO retrieval_events
@@ -54,12 +54,6 @@ class RetrievalMixin:
                     (query_hash, memory_id, similarity),
                 )
                 event_ids.append(cursor.lastrowid)
-
-                # Increment retrieved_count for utility score calculation
-                conn.execute(
-                    "UPDATE memories SET retrieved_count = retrieved_count + 1 WHERE id = ?",
-                    (memory_id,),
-                )
 
         log.debug(
             "Recorded {} retrieval events for query_hash={}",
@@ -112,7 +106,7 @@ class RetrievalMixin:
             conn.execute(
                 """
                 UPDATE memories
-                SET utility_score = CAST(used_count + 1 AS REAL) / (retrieved_count + 4)
+                SET utility_score = MIN(1.0, CAST(used_count + 1 AS REAL) / (retrieved_count + 4))
                 WHERE id = ?
                 """,
                 (memory_id,),
@@ -166,7 +160,7 @@ class RetrievalMixin:
         Returns:
             Number of events deleted
         """
-        cutoff = (datetime.now() - timedelta(days=days)).isoformat()
+        cutoff = (utc_now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
         with self.transaction() as conn:
             cursor = conn.execute(
@@ -178,32 +172,59 @@ class RetrievalMixin:
                 log.info("Cleaned up {} old retrieval events (>{} days)", deleted, days)
             return deleted
 
-    def get_recent_recalls(self, limit: int = 5) -> list[Memory]:
+    def get_recent_recalls(self, limit: int = 5, project_id: str | None = None) -> list[Memory]:
         """Get memories from recent recall operations.
 
         Args:
             limit: Maximum memories to return
+            project_id: Optional project filter (includes global memories when
+                project_include_global is enabled)
 
         Returns:
             List of recently recalled memories (most recent first)
         """
         with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT m.*
-                FROM memories m
-                INNER JOIN (
-                    SELECT DISTINCT memory_id, MAX(created_at) as last_used
-                    FROM retrieval_events
-                    WHERE was_used = 1
-                    GROUP BY memory_id
-                    ORDER BY last_used DESC
-                    LIMIT ?
-                ) r ON m.id = r.memory_id
-                ORDER BY r.last_used DESC
-                """,
-                (limit,),
-            ).fetchall()
+            if project_id and self.settings.project_filter_hot_cache:
+                project_clause = (
+                    "(m.project_id = ? OR m.project_id IS NULL)"
+                    if self.settings.project_include_global
+                    else "m.project_id = ?"
+                )
+                rows = conn.execute(
+                    f"""
+                    SELECT m.*
+                    FROM memories m
+                    INNER JOIN (
+                        SELECT re.memory_id, MAX(re.created_at) as last_used
+                        FROM retrieval_events re
+                        JOIN memories m2 ON m2.id = re.memory_id
+                        WHERE re.was_used = 1
+                          AND {project_clause.replace("m.", "m2.")}
+                        GROUP BY re.memory_id
+                        ORDER BY last_used DESC
+                        LIMIT ?
+                    ) r ON m.id = r.memory_id
+                    ORDER BY r.last_used DESC
+                    """,
+                    (project_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT m.*
+                    FROM memories m
+                    INNER JOIN (
+                        SELECT DISTINCT memory_id, MAX(created_at) as last_used
+                        FROM retrieval_events
+                        WHERE was_used = 1
+                        GROUP BY memory_id
+                        ORDER BY last_used DESC
+                        LIMIT ?
+                    ) r ON m.id = r.memory_id
+                    ORDER BY r.last_used DESC
+                    """,
+                    (limit,),
+                ).fetchall()
 
             return [self._row_to_memory(row, conn) for row in rows]
 
@@ -216,8 +237,8 @@ class RetrievalMixin:
         3. Top salience promoted memories (to fill remaining slots)
 
         Args:
-            project_id: Restrict the promoted slots to this project and the
-                global memories. None returns every promoted memory.
+            project_id: Restrict all hot-cache slots to this project and the
+                global memories. None returns memories across all projects.
 
         Returns:
             List of memories for the hot cache, capped at hot_cache_max_items
@@ -238,7 +259,10 @@ class RetrievalMixin:
             return False
 
         # 1. Recent recalls (most valuable - user actually used these)
-        recent_recalls = self.get_recent_recalls(limit=self.settings.hot_cache_recent_recalls_limit)
+        recent_recalls = self.get_recent_recalls(
+            limit=self.settings.hot_cache_recent_recalls_limit,
+            project_id=project_id,
+        )
         for memory in recent_recalls:
             add_memory(memory)
 
@@ -247,7 +271,9 @@ class RetrievalMixin:
         for memory in recent_recalls[:3]:
             if len(hot_cache) >= max_items:
                 break
-            for pred in self.predict_next_memories(memory.id, limit=pred_limit):
+            for pred in self.predict_next_memories(
+                memory.id, limit=pred_limit, project_id=project_id
+            ):
                 add_memory(pred.memory)
 
         # 3. Fill with top salience promoted memories

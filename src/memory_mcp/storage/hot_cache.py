@@ -7,8 +7,6 @@ import sqlite3
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 from memory_mcp.logging import get_logger, get_promotion_rejection_summary
 from memory_mcp.models import (
     AuditOperation,
@@ -16,9 +14,10 @@ from memory_mcp.models import (
     Memory,
     PromotionSource,
 )
+from memory_mcp.scoring import ensure_utc, utc_now
 
 if TYPE_CHECKING:
-    pass
+    import numpy as np
 
 log = get_logger("storage.hot_cache")
 
@@ -29,36 +28,75 @@ class HotCacheMixin:
     # Type stub for attribute defined in Storage.__init__
     _hot_cache_metrics: HotCacheMetrics | None
 
-    def _ensure_hot_cache_metrics(self) -> HotCacheMetrics:
-        """Ensure hot cache metrics are loaded (lazy initialization from DB)."""
-        if self._hot_cache_metrics is None:
-            with self._connection() as conn:
-                row = conn.execute(
-                    "SELECT value FROM metadata WHERE key = 'hot_cache_metrics'"
-                ).fetchone()
-                if row:
-                    data = json.loads(row["value"])
-                    self._hot_cache_metrics = HotCacheMetrics(
-                        hits=data.get("hits", 0),
-                        misses=data.get("misses", 0),
-                        evictions=data.get("evictions", 0),
-                        promotions=data.get("promotions", 0),
-                    )
-                else:
-                    self._hot_cache_metrics = HotCacheMetrics()
-        return self._hot_cache_metrics
+    _METRIC_FIELDS = ("hits", "misses", "evictions", "promotions")
 
-    def _save_hot_cache_metrics(self) -> None:
-        """Persist hot cache metrics to metadata table."""
-        metrics = self._ensure_hot_cache_metrics()
-        with self.transaction() as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO metadata (key, value)
-                VALUES ('hot_cache_metrics', ?)
-                """,
-                (json.dumps(metrics.to_dict()),),
+    def _migrate_legacy_metrics_if_needed(self, conn: sqlite3.Connection) -> None:
+        """One-time migration from JSON hot_cache_metrics blob to atomic keys."""
+        row = conn.execute("SELECT value FROM metadata WHERE key = 'hot_cache_metrics'").fetchone()
+        if not row:
+            return
+        try:
+            data = json.loads(row["value"])
+        except (ValueError, TypeError):
+            data = {}
+        for field in self._METRIC_FIELDS:
+            val = int(data.get(field, 0) or 0)
+            if val:
+                conn.execute(
+                    """
+                    INSERT INTO metadata (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = CAST(CAST(value AS INTEGER) + excluded.value AS TEXT)
+                    """,
+                    (f"hot_cache_metric:{field}", str(val)),
+                )
+        conn.execute("DELETE FROM metadata WHERE key = 'hot_cache_metrics'")
+
+    def _increment_hot_cache_metric(
+        self, conn: sqlite3.Connection, field: str, delta: int = 1
+    ) -> None:
+        """Atomically increment a hot-cache counter inside the caller's transaction."""
+        self._migrate_legacy_metrics_if_needed(conn)
+        conn.execute(
+            """
+            INSERT INTO metadata (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = CAST(CAST(value AS INTEGER) + ? AS TEXT)
+            """,
+            (f"hot_cache_metric:{field}", str(delta), delta),
+        )
+
+    def _read_hot_cache_metrics(self) -> HotCacheMetrics:
+        """Read current cross-process hot cache counters directly from SQLite."""
+        with self._connection() as conn:
+            keys = [f"hot_cache_metric:{f}" for f in self._METRIC_FIELDS]
+            placeholders = ",".join("?" * len(keys))
+            rows = conn.execute(
+                f"SELECT key, value FROM metadata WHERE key IN ({placeholders})",
+                keys,
+            ).fetchall()
+            counts = {row["key"].split(":", 1)[1]: int(row["value"]) for row in rows}
+            legacy = conn.execute(
+                "SELECT value FROM metadata WHERE key = 'hot_cache_metrics'"
+            ).fetchone()
+            if legacy:
+                try:
+                    data = json.loads(legacy["value"])
+                    for field in self._METRIC_FIELDS:
+                        counts[field] = counts.get(field, 0) + int(data.get(field, 0) or 0)
+                except (ValueError, TypeError):
+                    pass
+            return HotCacheMetrics(
+                hits=counts.get("hits", 0),
+                misses=counts.get("misses", 0),
+                evictions=counts.get("evictions", 0),
+                promotions=counts.get("promotions", 0),
             )
+
+    def _ensure_hot_cache_metrics(self) -> HotCacheMetrics:
+        """Return fresh hot cache metrics from SQLite."""
+        self._hot_cache_metrics = self._read_hot_cache_metrics()
+        return self._hot_cache_metrics
 
     def get_promoted_memories(self, project_id: str | None = None) -> list[Memory]:
         """Get all memories in hot cache, ordered for optimal injection.
@@ -140,6 +178,8 @@ class HotCacheMixin:
         if not memory_ids:
             return {}
 
+        import numpy as np
+
         with self._connection() as conn:
             placeholders = ",".join("?" * len(memory_ids))
             rows = conn.execute(
@@ -151,17 +191,17 @@ class HotCacheMixin:
 
     def record_hot_cache_hit(self) -> None:
         """Record a hot cache hit (resource was read with content)."""
-        self._ensure_hot_cache_metrics().hits += 1
-        self._save_hot_cache_metrics()
+        with self.transaction() as conn:
+            self._increment_hot_cache_metric(conn, "hits")
 
     def record_hot_cache_miss(self) -> None:
         """Record a hot cache miss (resource was read but empty)."""
-        self._ensure_hot_cache_metrics().misses += 1
-        self._save_hot_cache_metrics()
+        with self.transaction() as conn:
+            self._increment_hot_cache_metric(conn, "misses")
 
     def get_hot_cache_metrics(self) -> HotCacheMetrics:
         """Get current hot cache metrics."""
-        return self._ensure_hot_cache_metrics()
+        return self._read_hot_cache_metrics()
 
     def get_promoted_stats(self) -> dict:
         """Get promoted memories statistics including metrics and computed values."""
@@ -257,8 +297,7 @@ class HotCacheMixin:
                     "UPDATE memories SET is_hot = 0, promotion_source = NULL WHERE id = ?",
                     (evict_id,),
                 )
-                self._ensure_hot_cache_metrics().evictions += 1
-                self._save_hot_cache_metrics()
+                self._increment_hot_cache_metric(conn, "evictions")
                 # Eviction indicates cache pressure - log as warning
                 log.warning(
                     "Evicted memory id={} from hot cache (cache pressure, {} items)",
@@ -277,8 +316,7 @@ class HotCacheMixin:
             )
             promoted = cursor.rowcount > 0
             if promoted:
-                self._ensure_hot_cache_metrics().promotions += 1
-                self._save_hot_cache_metrics()
+                self._increment_hot_cache_metric(conn, "promotions")
                 # Manual promotions are user actions (INFO), auto-promotions are routine (DEBUG)
                 if promotion_source == PromotionSource.MANUAL:
                     log.info(
@@ -357,7 +395,7 @@ class HotCacheMixin:
                 effective_demotion_days = int(base_demotion_days * multiplier)
 
                 # Check if stale based on effective threshold
-                days_since_access = (datetime.now() - last_activity).days
+                days_since_access = max(0, (utc_now() - ensure_utc(last_activity)).days)
                 if days_since_access >= effective_demotion_days:
                     stale_candidates.append(
                         (row["id"], category, effective_demotion_days, days_since_access)
