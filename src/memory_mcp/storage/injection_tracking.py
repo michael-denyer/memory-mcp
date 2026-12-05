@@ -514,7 +514,10 @@ class InjectionTrackingMixin:
         return actions
 
     def mark_used_memories(
-        self, response_text: str, window_hours: int = AUTO_MARK_WINDOW_HOURS
+        self,
+        response_text: str,
+        window_hours: int = AUTO_MARK_WINDOW_HOURS,
+        project_id: str | None = None,
     ) -> int:
         """Auto-mark recently injected memories as used based on a response.
 
@@ -522,17 +525,14 @@ class InjectionTrackingMixin:
         extracts distinctive tokens (see `distinctive_tokens`) from its
         content. A memory is considered "used" if at least one of its
         distinctive tokens appears (case-insensitively) in `response_text`.
-        Matched memories get `used_count` incremented and `last_used_at` set
-        to now — at most once per call, regardless of how many of their
-        tokens matched.
-
-        This is heuristic v1: deliberately conservative, favoring precision
-        (few false positives) over recall.
+        Matched memories get `used_count` incremented, `last_used_at` set to
+        now, and Bayesian `utility_score` recomputed — at most once per call.
 
         Args:
             response_text: The response text to search for distinctive
                 token matches.
             window_hours: How many hours back to look for injections.
+            project_id: Optional project filter (matches project + global).
 
         Returns:
             Number of memories marked as used.
@@ -540,15 +540,27 @@ class InjectionTrackingMixin:
         response_lower = response_text.lower()
 
         with self.transaction() as conn:
-            rows = conn.execute(
-                """
-                SELECT DISTINCT m.id, m.content
-                FROM injection_log i
-                JOIN memories m ON m.id = i.memory_id
-                WHERE i.injected_at >= datetime('now', ?)
-                """,
-                (f"-{window_hours} hours",),
-            ).fetchall()
+            if project_id:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT m.id, m.content
+                    FROM injection_log i
+                    JOIN memories m ON m.id = i.memory_id
+                    WHERE i.injected_at >= datetime('now', ?)
+                      AND (i.project_id = ? OR i.project_id IS NULL)
+                    """,
+                    (f"-{window_hours} hours", project_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT m.id, m.content
+                    FROM injection_log i
+                    JOIN memories m ON m.id = i.memory_id
+                    WHERE i.injected_at >= datetime('now', ?)
+                    """,
+                    (f"-{window_hours} hours",),
+                ).fetchall()
 
             matched_ids = []
             for row in rows:
@@ -563,7 +575,8 @@ class InjectionTrackingMixin:
                 """
                 UPDATE memories
                 SET used_count = used_count + 1,
-                    last_used_at = CURRENT_TIMESTAMP
+                    last_used_at = CURRENT_TIMESTAMP,
+                    utility_score = MIN(1.0, CAST(used_count + 2 AS REAL) / (retrieved_count + 4))
                 WHERE id = ?
                 """,
                 [(mid,) for mid in matched_ids],

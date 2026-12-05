@@ -247,7 +247,7 @@ def log_response(ctx: click.Context) -> None:
     storage = Storage(settings)
     try:
         try:
-            marked = storage.mark_used_memories(last_response)
+            marked = storage.mark_used_memories(last_response, project_id=get_current_project_id())
             if marked:
                 log.info(f"auto-marked {marked} injected memories as used")
         except Exception as e:
@@ -255,9 +255,8 @@ def log_response(ctx: click.Context) -> None:
 
         try:
             # The Stop hook is the only unattended caller of maintenance;
-            # otherwise demotion waits for someone to invoke an MCP tool.
-            storage.demote_stale_hot_memories()
-            storage.improve_hot_cache_from_injections(dry_run=False)
+            # throttle so it runs at most once per hour instead of every turn.
+            storage.run_periodic_hook_maintenance()
         except Exception as e:  # maintenance must never fail the Stop hook
             click.echo(f"hot cache maintenance failed: {e}", err=True)
     finally:

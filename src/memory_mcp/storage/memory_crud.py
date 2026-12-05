@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime
 
 import numpy as np
 
 from memory_mcp.embeddings import content_hash
+from memory_mcp.helpers import ensure_utc, utc_now
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
     AuditOperation,
@@ -21,6 +23,87 @@ from memory_mcp.models import (
 )
 
 log = get_logger("storage.memory_crud")
+
+
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|don't|dont|doesn't|doesnt|cannot|can't|cant|avoid|disabled|"
+    r"disable|deprecated|false|no longer|instead of|replaced|removed)\b",
+    re.IGNORECASE,
+)
+_NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)*\b")
+_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "have",
+        "has",
+        "are",
+        "was",
+        "were",
+        "will",
+        "can",
+        "use",
+        "uses",
+        "using",
+        "used",
+        "all",
+        "any",
+        "only",
+        "also",
+        "but",
+        "our",
+        "its",
+        "per",
+    }
+)
+
+
+def _looks_like_contradiction(text_a: str, text_b: str) -> bool:
+    """Return True when two high-similarity memories show a conflict signal.
+
+    Distinguishes genuine contradictions from elaborations that merely add
+    detail to an existing fact:
+    - Negation/polarity asymmetry (one negates or forbids, the other doesn't)
+    - Mutually differing numbers/versions (e.g. "PostgreSQL 14" vs "MySQL 8")
+    - Symmetric term substitution (both sides introduce distinct non-stopword
+      terms, rather than one side being a superset elaboration of the other)
+    """
+    neg_a = bool(_NEGATION_RE.search(text_a))
+    neg_b = bool(_NEGATION_RE.search(text_b))
+    if neg_a != neg_b:
+        return True
+
+    nums_a = set(_NUMBER_RE.findall(text_a))
+    nums_b = set(_NUMBER_RE.findall(text_b))
+    if nums_a and nums_b and nums_a != nums_b and not (nums_a <= nums_b or nums_b <= nums_a):
+        return True
+
+    tokens_a = {
+        tok
+        for raw in re.findall(r"[a-zA-Z0-9_./:-]{2,}", text_a.lower())
+        if len(tok := raw.strip(".:-/")) >= 2 and tok not in _STOPWORDS
+    }
+    tokens_b = {
+        tok
+        for raw in re.findall(r"[a-zA-Z0-9_./:-]{2,}", text_b.lower())
+        if len(tok := raw.strip(".:-/")) >= 2 and tok not in _STOPWORDS
+    }
+    only_a = tokens_a - tokens_b
+    only_b = tokens_b - tokens_a
+    # Pure elaboration (one side adds detail without replacing terms) is not a contradiction.
+    if not only_a or not only_b:
+        return False
+
+    # Require symmetric substitution on a shared topic frame (at least 2 shared terms)
+    # and a compact diff (typical of "uses X" vs "uses Y").
+    shared = tokens_a & tokens_b
+    return len(shared) >= 2 and len(only_a) <= 4 and len(only_b) <= 4
 
 
 class ValidationError(ValueError):
@@ -227,17 +310,24 @@ class MemoryCrudMixin:
 
         return links_created
 
+    def _compute_content_hash(self, content: str, project_id: str | None) -> str:
+        """Compute project-scoped content hash when project awareness is enabled."""
+        if self.settings.project_awareness_enabled and project_id:
+            return content_hash(f"{project_id}:{content}")
+        return content_hash(content)
+
     def _detect_contradictions(
         self,
         conn: sqlite3.Connection,
         memory_id: int,
+        content: str,
         embedding: np.ndarray,
         project_id: str | None = None,
     ) -> list[tuple[int, float]]:
         """Detect potential contradictions with existing memories.
 
-        Finds memories that are very similar (same topic) which may contain
-        conflicting information. These are flagged for user review.
+        Finds very similar memories (same topic) and filters with a conflict
+        heuristic so elaborations are not misclassified as contradictions.
 
         Returns:
             List of (memory_id, similarity) tuples for potential contradictions.
@@ -245,13 +335,20 @@ class MemoryCrudMixin:
         if not self.settings.auto_detect_contradictions:
             return []
 
-        # Use higher threshold than auto_link - same topic = potential conflict
         threshold = self.settings.contradiction_threshold
-
-        # Find very similar memories (same topic area)
-        candidates = self._find_related_memories(
+        raw_candidates = self._find_related_memories(
             conn, embedding, memory_id, threshold, max_results=5, project_id=project_id
         )
+        if not raw_candidates:
+            return []
+
+        candidates: list[tuple[int, float]] = []
+        for candidate_id, similarity in raw_candidates:
+            row = conn.execute(
+                "SELECT content FROM memories WHERE id = ?", (candidate_id,)
+            ).fetchone()
+            if row and _looks_like_contradiction(content, row["content"]):
+                candidates.append((candidate_id, similarity))
 
         if candidates:
             log.info(
@@ -259,7 +356,6 @@ class MemoryCrudMixin:
                 len(candidates),
                 memory_id,
             )
-            # Mark as contradictions in the relationship table
             for candidate_id, similarity in candidates:
                 try:
                     conn.execute(
@@ -315,7 +411,7 @@ class MemoryCrudMixin:
         if new_is_longer:
             # New content is richer - update content and embedding
             new_embedding = self._embedding_engine.embed(new_content)
-            new_hash = content_hash(new_content)
+            new_hash = self._compute_content_hash(new_content, existing.project_id)
             conn.execute(
                 """
                 UPDATE memories
@@ -327,9 +423,10 @@ class MemoryCrudMixin:
                 """,
                 (new_content, new_hash, existing.id),
             )
+            conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (existing.id,))
             conn.execute(
-                "UPDATE memory_vectors SET embedding = ? WHERE rowid = ?",
-                (new_embedding.tobytes(), existing.id),
+                "INSERT INTO memory_vectors (rowid, embedding) VALUES (?, ?)",
+                (existing.id, new_embedding.tobytes()),
             )
             log.info(
                 "Merged memory #{}: updated content (similarity={:.2f}, {} -> {} chars)",
@@ -405,12 +502,7 @@ class MemoryCrudMixin:
         self._validate_content(content)
         tags = self._validate_tags(tags)
 
-        # Project-scoped hash when project awareness is enabled
-        # This allows same content to exist in different projects
-        if self.settings.project_awareness_enabled and project_id:
-            hash_val = content_hash(f"{project_id}:{content}")
-        else:
-            hash_val = content_hash(content)
+        hash_val = self._compute_content_hash(content, project_id)
 
         # Trust score based on source type
         if source == MemorySource.MANUAL:
@@ -513,7 +605,9 @@ class MemoryCrudMixin:
                         )
 
             # No duplicate found - insert new memory
-            extracted_at = datetime.now().isoformat() if source == MemorySource.MINED else None
+            extracted_at = (
+                utc_now().strftime("%Y-%m-%d %H:%M:%S") if source == MemorySource.MINED else None
+            )
             cursor = conn.execute(
                 """
                 INSERT INTO memories (
@@ -571,7 +665,9 @@ class MemoryCrudMixin:
             links_created = self._auto_link_related(conn, memory_id, embedding, project_id)
 
             # Detect potential contradictions
-            contradictions = self._detect_contradictions(conn, memory_id, embedding, project_id)
+            contradictions = self._detect_contradictions(
+                conn, memory_id, content, embedding, project_id
+            )
 
             log.info(
                 "Stored new memory id={} type={} trust={} project={} links={} contradictions={}",
@@ -602,7 +698,9 @@ class MemoryCrudMixin:
         # Recency component with exponential decay
         recency_boost = 0.0
         if last_accessed_at:
-            days_since_access = (datetime.now() - last_accessed_at).total_seconds() / 86400
+            days_since_access = max(
+                0.0, (utc_now() - ensure_utc(last_accessed_at)).total_seconds() / 86400
+            )
             # Exponential decay: 1.0 at time 0, 0.5 at half-life, approaches 0
             recency_boost = 2 ** (-days_since_access / halflife_days) * recency_weight
 

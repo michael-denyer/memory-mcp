@@ -11,6 +11,7 @@ from memory_mcp.storage import (
     MemorySource,
     MemoryType,
     RecallMode,
+    RelationType,
     Storage,
     TrustReason,
 )
@@ -1077,3 +1078,232 @@ class TestResourceInjectionNames:
             test_storage.close()
 
         assert resources == ["promoted-memories"]
+
+
+class TestPR1RetrievalAndFeedbackFixes:
+    """Behavioral regression tests for retrieval, feedback, consolidation, and maintenance."""
+
+    def test_hybrid_fts_union_rescues_match_outside_vector_top_k(self, tmp_path):
+        """An exact keyword match ranked below vector top-(limit*3) must still surface."""
+        settings = Settings(
+            db_path=tmp_path / "fts_union.db",
+            semantic_dedup_enabled=False,
+            hybrid_search_enabled=True,
+            hybrid_keyword_weight=0.5,
+        )
+        stor = Storage(settings)
+        try:
+            # Store 6 filler memories that share "deployment pipeline config" with the query
+            for i in range(6):
+                stor.store_memory(
+                    f"deployment pipeline config step {i} runs standard validation checks",
+                    MemoryType.PROJECT,
+                )
+            # Store target with an exact distinctive token buried in unrelated words
+            target_id, _ = stor.store_memory(
+                "err_quorum_42 means etcd leader election timed out under disk pressure",
+                MemoryType.PROJECT,
+            )
+
+            # limit=1 -> vector query only pulls 3 rows (fillers); FTS union must pull target_id
+            result = stor.recall(
+                "deployment pipeline config err_quorum_42",
+                limit=5,
+                threshold=0.25,
+            )
+            found_ids = [m.id for m in result.memories]
+            assert target_id in found_ids
+            target = next(m for m in result.memories if m.id == target_id)
+            assert target.keyword_score is not None and target.keyword_score > 0
+        finally:
+            stor.close()
+
+    def test_mcp_recall_increments_retrieved_count_once(self, tmp_path, monkeypatch):
+        """MCP recall() must not double-count retrieved_count."""
+        from memory_mcp import server
+        from memory_mcp.server.tools import cold_storage
+
+        settings = Settings(db_path=tmp_path / "rc.db", project_filter_recall=False)
+        stor = Storage(settings)
+        monkeypatch.setattr(server.app, "storage", stor)
+        monkeypatch.setattr(server.app, "settings", settings)
+        monkeypatch.setattr(cold_storage, "storage", stor)
+        monkeypatch.setattr(cold_storage, "settings", settings)
+
+        try:
+            mid, _ = stor.store_memory(
+                "Use pytest-randomly for test order isolation", MemoryType.PROJECT
+            )
+            resp = cold_storage.recall("pytest-randomly test order isolation", threshold=0.3)
+            assert any(m.id == mid for m in resp.memories)
+            assert stor.get_memory(mid).retrieved_count == 1
+        finally:
+            stor.close()
+
+    def test_mark_used_memories_updates_utility_score_and_scopes_project(self, storage):
+        """mark_used_memories recomputes utility_score and excludes other projects."""
+        mid_a, _ = storage.store_memory(
+            "Run deploy-alpha-99 before tagging", MemoryType.PROJECT, project_id="proj/a"
+        )
+        mid_b, _ = storage.store_memory(
+            "Run deploy-alpha-99 in repo B", MemoryType.PROJECT, project_id="proj/b"
+        )
+        storage.log_injection(mid_a, resource="hook", session_id="s1", project_id="proj/a")
+        storage.log_injection(mid_b, resource="hook", session_id="s2", project_id="proj/b")
+
+        marked = storage.mark_used_memories("executed deploy-alpha-99", project_id="proj/a")
+        assert marked == 1
+
+        mem_a = storage.get_memory(mid_a)
+        mem_b = storage.get_memory(mid_b)
+        assert mem_a.used_count == 1
+        assert mem_a.utility_score == pytest.approx((1 + 1) / (0 + 4))
+        assert mem_b.used_count == 0
+
+    def test_get_hot_cache_isolates_recent_recalls_and_predictions_by_project(self, storage):
+        """Recent recalls and Markov predictions must not leak across projects."""
+        a1, _ = storage.store_memory(
+            "Alpha primary service", MemoryType.PROJECT, project_id="proj/a"
+        )
+        b1, _ = storage.store_memory(
+            "Beta primary service", MemoryType.PROJECT, project_id="proj/b"
+        )
+        b2, _ = storage.store_memory(
+            "Beta secondary service", MemoryType.PROJECT, project_id="proj/b"
+        )
+
+        storage.record_retrieval_event("q", [b1], [0.9])
+        storage.mark_retrieval_used(b1)
+        storage.record_access_sequence(a1, b2)
+        storage.record_retrieval_event("q2", [a1], [0.9])
+        storage.mark_retrieval_used(a1)
+
+        visible_a = {m.id for m in storage.get_hot_cache(project_id="proj/a")}
+        assert a1 in visible_a
+        assert b1 not in visible_a
+        assert b2 not in visible_a
+
+    def test_auto_contradiction_ignores_elaboration_but_flags_conflict(self, tmp_path):
+        """Elaborating on a fact must not create a CONTRADICTS edge; conflicting facts do."""
+        settings = Settings(
+            db_path=tmp_path / "contra.db",
+            semantic_dedup_enabled=False,
+            auto_link_enabled=False,
+            auto_detect_contradictions=True,
+            contradiction_threshold=0.5,
+        )
+        stor = Storage(settings)
+        try:
+            m1, _ = stor.store_memory(
+                "The backend database uses PostgreSQL version 14 for storage.",
+                MemoryType.PROJECT,
+            )
+            m_elab, _ = stor.store_memory(
+                "The backend database uses PostgreSQL version 14 for storage with pooling.",
+                MemoryType.PROJECT,
+            )
+            assert stor.get_related(m_elab, relation_type=RelationType.CONTRADICTS) == []
+
+            m_conflict, _ = stor.store_memory(
+                "The backend database uses MySQL version 8 for storage.",
+                MemoryType.PROJECT,
+            )
+
+            conflict_ids = [
+                m.id
+                for m, _ in stor.get_related(m_conflict, relation_type=RelationType.CONTRADICTS)
+            ]
+            assert m1 in conflict_ids
+        finally:
+            stor.close()
+
+    def test_consolidation_protects_pinned_scopes_projects_and_keeps_edges(self, tmp_path):
+        """Consolidation must skip pinned members, never merge across projects, and keep edges."""
+        settings = Settings(
+            db_path=tmp_path / "cons.db",
+            semantic_dedup_enabled=False,
+            auto_link_enabled=False,
+            auto_detect_contradictions=False,
+            consolidation_threshold=0.7,
+        )
+        stor = Storage(settings)
+        try:
+            # Pinned member must not be pulled into a cluster by an unpinned seed
+            unpinned, _ = stor.store_memory(
+                "Deploy service alpha using helm charts", MemoryType.PROJECT, project_id="p1"
+            )
+            pinned, _ = stor.store_memory(
+                "Deploy service alpha using helm charts today", MemoryType.PROJECT, project_id="p1"
+            )
+            stor.promote_to_hot(pinned, pin=True)
+            other_proj, _ = stor.store_memory(
+                "Deploy service alpha using helm charts", MemoryType.PROJECT, project_id="p2"
+            )
+            clusters = stor.find_consolidation_clusters()
+            assert clusters == []
+            assert stor.get_memory(pinned) is not None
+            assert stor.get_memory(other_proj) is not None
+
+            # Same-project unpinned pair should merge and repoint relationships
+            m_keep, _ = stor.store_memory(
+                "Cache invalidation uses Redis pubsub channel", MemoryType.PROJECT, project_id="p1"
+            )
+            m_drop, _ = stor.store_memory(
+                "Cache invalidation uses Redis pubsub channels", MemoryType.PROJECT, project_id="p1"
+            )
+            m_ext, _ = stor.store_memory(
+                "Completely unrelated architecture note", MemoryType.PROJECT, project_id="p1"
+            )
+            stor.update_access(m_keep)
+            stor.link_memories(m_drop, m_ext, RelationType.DEPENDS_ON)
+
+            res = stor.run_consolidation()
+            assert res["memories_deleted"] == 1
+            assert stor.get_memory(m_drop) is None
+            related_ids = [
+                m.id for m, _ in stor.get_related(m_keep, relation_type=RelationType.DEPENDS_ON)
+            ]
+            assert m_ext in related_ids
+        finally:
+            stor.close()
+
+    def test_maintenance_runs_retention_cleanups_and_throttles_hook(self, tmp_path):
+        """maintenance() cleans old logs/stamps/episodic rows; hook maintenance throttles."""
+        import os
+        import time
+
+        settings = Settings(db_path=tmp_path / "maint.db")
+        stor = Storage(settings)
+        try:
+            mid, _ = stor.store_memory("Old episodic scratch note", MemoryType.EPISODIC)
+            stor.log_injection(mid, resource="hook", session_id="s1")
+            stor.record_retrieval_event("q", [mid], [0.9])
+            with stor.transaction() as conn:
+                conn.execute(
+                    "UPDATE memories SET created_at = datetime('now', '-30 days') WHERE id = ?",
+                    (mid,),
+                )
+                conn.execute("UPDATE injection_log SET injected_at = datetime('now', '-30 days')")
+                conn.execute(
+                    "UPDATE retrieval_events SET created_at = datetime('now', '-120 days')"
+                )
+
+            stamp_dir = tmp_path / "injected"
+            stamp_dir.mkdir()
+            old_stamp = stamp_dir / "old_session"
+            old_stamp.write_text("abc")
+            old_mtime = time.time() - 10 * 86400
+            os.utime(old_stamp, (old_mtime, old_mtime))
+
+            result = stor.maintenance()
+            assert result["injections_cleaned"] == 1
+            assert result["retrieval_events_cleaned"] == 1
+            assert result["stale_memories_deleted"] == 1
+            assert result["injection_stamps_cleaned"] == 1
+            assert not old_stamp.exists()
+
+            # Periodic hook maintenance runs once, then throttles within interval
+            assert stor.run_periodic_hook_maintenance(min_interval_seconds=3600) is True
+            assert stor.run_periodic_hook_maintenance(min_interval_seconds=3600) is False
+        finally:
+            stor.close()

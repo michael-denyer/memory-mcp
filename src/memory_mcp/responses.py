@@ -239,6 +239,12 @@ class MaintenanceResponse(BaseModel):
     schema_version: int
     auto_demoted_count: int = 0
     auto_demoted_ids: list[int] = Field(default_factory=list)
+    injections_cleaned: int = 0
+    retrieval_events_cleaned: int = 0
+    stale_memories_deleted: int = 0
+    sequences_decayed: int = 0
+    low_utility_penalized: int = 0
+    injection_stamps_cleaned: int = 0
 
 
 class AuditEntryResponse(BaseModel):
