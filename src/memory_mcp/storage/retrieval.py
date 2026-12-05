@@ -5,10 +5,9 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from memory_mcp.embeddings import content_hash
-from memory_mcp.helpers import utc_now
 from memory_mcp.logging import get_logger
-from memory_mcp.models import Memory
+from memory_mcp.models import Memory, content_hash
+from memory_mcp.scoring import utc_now
 
 if TYPE_CHECKING:
     pass
@@ -45,7 +44,7 @@ class RetrievalMixin:
         event_ids = []
 
         with self.transaction() as conn:
-            for memory_id, similarity in zip(memory_ids, similarities):
+            for memory_id, similarity in zip(memory_ids, similarities, strict=True):
                 cursor = conn.execute(
                     """
                     INSERT INTO retrieval_events

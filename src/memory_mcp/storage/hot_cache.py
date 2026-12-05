@@ -7,9 +7,6 @@ import sqlite3
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-import numpy as np
-
-from memory_mcp.helpers import ensure_utc, utc_now
 from memory_mcp.logging import get_logger, get_promotion_rejection_summary
 from memory_mcp.models import (
     AuditOperation,
@@ -17,9 +14,10 @@ from memory_mcp.models import (
     Memory,
     PromotionSource,
 )
+from memory_mcp.scoring import ensure_utc, utc_now
 
 if TYPE_CHECKING:
-    pass
+    import numpy as np
 
 log = get_logger("storage.hot_cache")
 
@@ -179,6 +177,8 @@ class HotCacheMixin:
         """
         if not memory_ids:
             return {}
+
+        import numpy as np
 
         with self._connection() as conn:
             placeholders = ",".join("?" * len(memory_ids))

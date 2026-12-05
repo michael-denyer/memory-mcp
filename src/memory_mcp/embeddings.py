@@ -16,6 +16,7 @@ import numpy as np
 
 from memory_mcp.config import Settings, get_settings
 from memory_mcp.logging import get_logger
+from memory_mcp.models import content_hash
 
 log = get_logger("embeddings")
 
@@ -287,7 +288,9 @@ class CachedEmbeddingProvider(BaseEmbeddingProvider):
         if uncached_texts:
             new_embeddings = self._provider.embed_batch(uncached_texts)
             with self._lock:
-                for idx, text, embedding in zip(uncached_indices, uncached_texts, new_embeddings):
+                for idx, text, embedding in zip(
+                    uncached_indices, uncached_texts, new_embeddings, strict=True
+                ):
                     self._put_unlocked(self._cache_key(text), embedding)
                     results[idx] = embedding
 
@@ -375,12 +378,20 @@ class EmbeddingEngine:
 # ========== Utilities ==========
 
 
-def content_hash(content: str) -> str:
-    """Generate SHA256 hash of content for O(1) exact lookup."""
-    return hashlib.sha256(content.encode()).hexdigest()
-
-
 @lru_cache(maxsize=1)
 def get_embedding_engine() -> EmbeddingEngine:
     """Get singleton embedding engine."""
     return EmbeddingEngine()
+
+
+__all__ = [
+    "BaseEmbeddingProvider",
+    "CachedEmbeddingProvider",
+    "EmbeddingEngine",
+    "EmbeddingProvider",
+    "MockEmbeddingProvider",
+    "SentenceTransformerProvider",
+    "content_hash",
+    "create_provider",
+    "get_embedding_engine",
+]

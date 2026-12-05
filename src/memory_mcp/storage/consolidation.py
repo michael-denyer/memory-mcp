@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 from memory_mcp.logging import get_logger
 from memory_mcp.models import AuditOperation, ConsolidationCluster, MemoryType
 
@@ -71,8 +69,10 @@ class ConsolidationMixin:
         missing_ids = [mid for mid in memory_ids if mid not in stored_embeddings]
         if missing_ids:
             computed = self._embedding_engine.embed_batch([contents[mid] for mid in missing_ids])
-            for mid, emb in zip(missing_ids, computed):
+            for mid, emb in zip(missing_ids, computed, strict=True):
                 stored_embeddings[mid] = emb
+
+        import numpy as np
 
         matrix = np.vstack([stored_embeddings[mid] for mid in memory_ids]).astype(np.float32)
         norms = np.linalg.norm(matrix, axis=1, keepdims=True)

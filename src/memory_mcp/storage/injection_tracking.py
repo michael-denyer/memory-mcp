@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from memory_mcp.embeddings import content_hash
 from memory_mcp.logging import get_logger
+from memory_mcp.models import content_hash
 
 if TYPE_CHECKING:
     pass

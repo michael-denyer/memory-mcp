@@ -8,9 +8,9 @@ import sqlite3
 import time
 from datetime import datetime
 
-from memory_mcp.helpers import ensure_utc, utc_now
 from memory_mcp.logging import get_logger
 from memory_mcp.models import AuditOperation, MemoryType, TrustReason
+from memory_mcp.scoring import ensure_utc, utc_now
 
 log = get_logger("storage.maintenance")
 
@@ -334,7 +334,7 @@ class MaintenanceMixin:
                 embeddings = self._embedding_engine.embed_batch(contents)
 
                 with self.transaction() as conn:
-                    for memory_id, embedding in zip(memory_ids, embeddings):
+                    for memory_id, embedding in zip(memory_ids, embeddings, strict=True):
                         # Delete any existing vector first (vec0 doesn't support INSERT OR REPLACE)
                         conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (memory_id,))
                         conn.execute(
