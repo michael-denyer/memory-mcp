@@ -1061,13 +1061,13 @@ class TestResourceInjectionNames:
 
         settings = Settings(db_path=tmp_path / "test.db", promoted_resource_enabled=True)
         test_storage = Storage(settings)
-        monkeypatch.setattr(server.app, "storage", test_storage)
-        monkeypatch.setattr(server.app, "settings", settings)
+        state = server.app.Runtime(test_storage)
+        monkeypatch.setattr(server.app, "runtime", lambda: state)
 
         memory_id, _ = test_storage.store_memory("Deploys go through helm", MemoryType.PROJECT)
         test_storage.promote_to_hot(memory_id)
 
-        server.promoted_memories_resource()
+        server.app.promoted_memories_resource()
 
         try:
             with test_storage._connection() as conn:
@@ -1125,10 +1125,8 @@ class TestPR1RetrievalAndFeedbackFixes:
 
         settings = Settings(db_path=tmp_path / "rc.db", project_filter_recall=False)
         stor = Storage(settings)
-        monkeypatch.setattr(server.app, "storage", stor)
-        monkeypatch.setattr(server.app, "settings", settings)
-        monkeypatch.setattr(cold_storage, "storage", stor)
-        monkeypatch.setattr(cold_storage, "settings", settings)
+        state = server.app.Runtime(stor)
+        monkeypatch.setattr(server.app, "runtime", lambda: state)
 
         try:
             mid, _ = stor.store_memory(
@@ -1370,10 +1368,8 @@ class TestPR2MCPErgonomicsAndSafety:
 
         settings = Settings(db_path=tmp_path / "upd_dup.db", semantic_dedup_enabled=False)
         stor = Storage(settings)
-        monkeypatch.setattr(server.app, "storage", stor)
-        monkeypatch.setattr(server.app, "settings", settings)
-        monkeypatch.setattr(cold_storage, "storage", stor)
-        monkeypatch.setattr(cold_storage, "settings", settings)
+        state = server.app.Runtime(stor)
+        monkeypatch.setattr(server.app, "runtime", lambda: state)
         try:
             m1, _ = stor.store_memory("fact alpha unique", MemoryType.PROJECT)
             m2, _ = stor.store_memory("fact beta unique", MemoryType.PROJECT)
@@ -1400,8 +1396,8 @@ class TestPR2MCPErgonomicsAndSafety:
 
         settings = Settings(db_path=tmp_path / "boot.db")
         stor = Storage(settings)
-        monkeypatch.setattr(server.app, "storage", stor)
-        monkeypatch.setattr(seeding, "storage", stor)
+        state = server.app.Runtime(stor)
+        monkeypatch.setattr(server.app, "runtime", lambda: state)
 
         try:
             rejected = seeding.bootstrap_project(

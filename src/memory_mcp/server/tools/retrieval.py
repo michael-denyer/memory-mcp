@@ -1,10 +1,9 @@
 """Retrieval quality tracking tools: mark_memory_used."""
 
 from memory_mcp.responses import success_response
-from memory_mcp.server.app import get_current_session_id, mcp, storage
+from memory_mcp.server.app import get_current_session_id, get_storage
 
 
-@mcp.tool
 def mark_memory_used(
     memory_id: int,
     feedback: str | None = None,
@@ -22,6 +21,7 @@ def mark_memory_used(
     Returns:
         Success response with update count
     """
+    storage = get_storage()
     updated = storage.mark_retrieval_used(
         memory_id, feedback=feedback, session_id=get_current_session_id(session_id)
     )
