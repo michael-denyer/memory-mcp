@@ -118,7 +118,8 @@ src/memory_mcp/
 │       └── retrieval.py      # mark_memory_used
 ├── storage/            # Storage package
 │   ├── __init__.py     # Exports Storage class and domain types
-│   ├── core.py         # Storage class, transactions, schema
+│   ├── core.py         # Database, transactions, schema
+│   ├── facade.py       # Storage method bindings
 │   ├── memory_crud.py  # store_memory, update_memory, delete_memory, get_memory, list_memories
 │   ├── search.py       # recall, FTS5 hybrid search, composite scoring
 │   ├── hot_cache.py    # promote, demote, pin, eviction, atomic metrics
@@ -206,7 +207,7 @@ graph TB
 
 ### Why This Structure?
 
-1. **Single responsibility**: Each mixin handles one domain (trust, search, hot cache, etc.)
+1. Domain functions accept a database or connection and import their dependencies explicitly.
 2. **Thin server layer**: Tool modules adapt storage operations to MCP protocol
 3. **Swappable embeddings**: Backend detection allows hardware optimization
 4. **Backwards-compatible imports**: Package `__init__.py` re-exports preserve existing import paths
@@ -325,7 +326,7 @@ Power users can tune via environment variables, but sensible defaults mean most 
 
 ### Potential Enhancements
 
-1. **Semantic deduplication**: Merge near-duplicate memories automatically
+1. Review possible duplicates without automatically deleting distinct text.
 2. **Memory aging**: Archive very old, unused memories
 3. **Cross-project sharing**: Share patterns across projects
 4. **Embedding model migration**: Tools to rebuild vectors when changing models

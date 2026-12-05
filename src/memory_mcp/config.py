@@ -341,13 +341,13 @@ class Settings(BaseSettings):
     )
     auto_link_max: int = Field(default=3, description="Maximum auto-links to create per new memory")
 
-    # Auto-detect contradictions on store
+    # Legacy conflict settings contribute a related-memory threshold
     auto_detect_contradictions: bool = Field(
         default=True, description="Link potential conflicts for review"
     )
     contradiction_threshold: float = Field(
         default=0.80,
-        description="Similarity threshold for contradiction detection (same topic = conflict)",
+        description="Similarity threshold for linking possible conflicts for review",
     )
 
     # Recall mode presets

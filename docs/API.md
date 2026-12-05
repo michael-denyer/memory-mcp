@@ -31,7 +31,8 @@ Store a new memory with semantic embedding.
 | `content` | string | Yes | - | Content to remember |
 | `memory_type` | string | No | `"project"` | Type: `project`, `pattern`, `reference`, `conversation` |
 | `tags` | list[str] | No | `null` | Tags for categorization |
-| `session_id` | string | No | `null` | Session ID for provenance tracking |
+| `category` | string | No | `null` | Explicit category |
+| `session_id` | string | No | `null` | Client session ID for provenance |
 
 **Returns**: `{success, message, memory_id, was_duplicate?}`
 
@@ -70,6 +71,8 @@ Semantic search with confidence gating and composite ranking.
 | `threshold` | float | No | `null` | Min similarity (overrides mode default) |
 | `memory_type` | string | No | `null` | Filter by type |
 | `include_related` | bool | No | `false` | Include related memories from knowledge graph |
+| `session_id` | string | No | `null` | Client session ID for delivery and feedback |
+| `expand_relations` | bool | No | `null` | Override configured graph expansion |
 
 **Modes**:
 | Mode | Threshold | Limit | Use Case |
@@ -122,6 +125,7 @@ Record that a recalled memory was useful. The hot cache injection footer asks Cl
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `memory_id` | int | Yes | - | Memory that was useful |
+| `session_id` | string | No | `null` | Use the client session ID supplied to recall |
 | `feedback` | string | No | `null` | Optional note, such as `"helpful"` |
 
 **Returns**: `{success, message, updated_count}`
@@ -186,7 +190,7 @@ Unpin a memory, allowing auto-eviction.
 
 #### `bootstrap_project`
 
-Bootstrap hot cache from project documentation files.
+Import regular UTF-8 documents up to 4 MiB each. Bootstrap rejects symlinks beneath the selected root.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -257,7 +261,7 @@ End a session and consolidate its episodic memories into long-term storage.
 Top memories are selected by salience score, which combines importance, trust, access count and
 recency. Only memories above the threshold are promoted.
 
-**Returns**: `{success, promoted_count, session_id}`
+The result includes `session_id`, `success`, `promoted_count` for episodic conversions and `hot_promoted_count` for hot-cache promotions.
 
 ---
 
