@@ -21,6 +21,7 @@ from memory_mcp.models import (
     PromotionSource,
     RelationType,
 )
+from memory_mcp.redaction import redact_secrets
 
 log = get_logger("storage.memory_crud")
 
@@ -501,6 +502,8 @@ class MemoryCrudMixin:
         # Defense-in-depth validation
         self._validate_content(content)
         tags = self._validate_tags(tags)
+        if self.settings.redact_secrets:
+            content = redact_secrets(content)
 
         hash_val = self._compute_content_hash(content, project_id)
 
@@ -850,6 +853,82 @@ class MemoryCrudMixin:
             ).fetchall()
             return [self._row_to_memory(row, conn) for row in rows]
 
+    def update_memory(
+        self,
+        memory_id: int,
+        content: str | None = None,
+        tags: list[str] | None = None,
+        category: str | None = None,
+        memory_type: MemoryType | None = None,
+    ) -> Memory | None:
+        """Update an existing memory in place while preserving metadata and graph edges.
+
+        Returns the updated Memory, or None if memory_id does not exist.
+        Raises ValidationError if new content or tags fail validation.
+        """
+        existing = self.get_memory(memory_id)
+        if existing is None:
+            return None
+
+        new_content = content
+        new_embedding = None
+        new_hash = None
+        if new_content is not None:
+            self._validate_content(new_content)
+            if self.settings.redact_secrets:
+                new_content = redact_secrets(new_content)
+            new_hash = self._compute_content_hash(new_content, existing.project_id)
+            new_embedding = self._embedding_engine.embed(new_content)
+
+        validated_tags = self._validate_tags(tags) if tags is not None else None
+
+        with self.transaction() as conn:
+            if new_hash is not None:
+                conflict = conn.execute(
+                    "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
+                    (new_hash, memory_id),
+                ).fetchone()
+                if conflict is not None:
+                    raise ValidationError(f"Content duplicates existing memory #{conflict['id']}")
+
+            updates: list[str] = []
+            params: list = []
+
+            if new_content is not None:
+                updates.extend(["content = ?", "content_hash = ?"])
+                params.extend([new_content, new_hash])
+            if category is not None:
+                updates.append("category = ?")
+                params.append(category)
+            if memory_type is not None:
+                updates.append("memory_type = ?")
+                params.append(memory_type.value)
+
+            if updates:
+                updates.append("last_accessed_at = CURRENT_TIMESTAMP")
+                params.append(memory_id)
+                conn.execute(
+                    f"UPDATE memories SET {', '.join(updates)} WHERE id = ?",
+                    params,
+                )
+
+            if new_embedding is not None:
+                conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (memory_id,))
+                conn.execute(
+                    "INSERT INTO memory_vectors (rowid, embedding) VALUES (?, ?)",
+                    (memory_id, new_embedding.tobytes()),
+                )
+
+            if validated_tags is not None:
+                conn.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+                if validated_tags:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+                        [(memory_id, tag) for tag in validated_tags],
+                    )
+
+        return self.get_memory(memory_id)
+
     def delete_memory(self, memory_id: int) -> bool:
         """Delete a memory."""
         # Capture content summary for audit before deletion
@@ -890,41 +969,122 @@ class MemoryCrudMixin:
         limit: int = 20,
         offset: int = 0,
         project_id: str | None = None,
+        tag: str | None = None,
+        category: str | None = None,
     ) -> list[Memory]:
-        """List memories with optional type and project filter and pagination.
-
-        Args:
-            memory_type: Filter by memory type
-            limit: Max memories to return
-            offset: Skip first N memories
-            project_id: Filter by project (includes global memories with NULL project_id)
-        """
+        """List memories with optional type, project, tag, and category filters."""
         with self._connection() as conn:
             conditions = []
             params: list = []
+            joins = ""
 
             if memory_type:
-                conditions.append("memory_type = ?")
+                conditions.append("m.memory_type = ?")
                 params.append(memory_type.value)
 
             if project_id:
-                conditions.append("(project_id = ? OR project_id IS NULL)")
+                conditions.append("(m.project_id = ? OR m.project_id IS NULL)")
                 params.append(project_id)
+
+            if category:
+                conditions.append("m.category = ?")
+                params.append(category)
+
+            if tag:
+                joins = "JOIN memory_tags mt ON mt.memory_id = m.id"
+                conditions.append("mt.tag = ?")
+                params.append(tag)
 
             where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
             params.extend([limit, offset])
 
             rows = conn.execute(
                 f"""
-                SELECT * FROM memories
+                SELECT m.* FROM memories m
+                {joins}
                 {where_clause}
-                ORDER BY created_at DESC
+                ORDER BY m.created_at DESC
                 LIMIT ? OFFSET ?
                 """,
                 params,
             ).fetchall()
 
             return [self._row_to_memory(row, conn) for row in rows]
+
+    def count_memories(
+        self,
+        memory_type: MemoryType | None = None,
+        project_id: str | None = None,
+        tag: str | None = None,
+        category: str | None = None,
+    ) -> int:
+        """Count memories matching optional filters."""
+        with self._connection() as conn:
+            conditions = []
+            params: list = []
+            joins = ""
+
+            if memory_type:
+                conditions.append("m.memory_type = ?")
+                params.append(memory_type.value)
+
+            if project_id:
+                conditions.append("(m.project_id = ? OR m.project_id IS NULL)")
+                params.append(project_id)
+
+            if category:
+                conditions.append("m.category = ?")
+                params.append(category)
+
+            if tag:
+                joins = "JOIN memory_tags mt ON mt.memory_id = m.id"
+                conditions.append("mt.tag = ?")
+                params.append(tag)
+
+            where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
+            return conn.execute(
+                f"SELECT COUNT(*) FROM memories m {joins} {where_clause}",
+                params,
+            ).fetchone()[0]
+
+    def get_memory_history(self, days: int = 30) -> list[dict]:
+        """Get daily memory creation counts for time-series charts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    date(created_at) as day,
+                    COUNT(*) as count,
+                    SUM(CASE WHEN is_hot = 1 THEN 1 ELSE 0 END) as hot_count
+                FROM memories
+                WHERE created_at >= date('now', ?)
+                GROUP BY date(created_at)
+                ORDER BY day
+                """,
+                (f"-{days} days",),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_distinct_projects(self) -> list[str]:
+        """Get sorted distinct project IDs and session paths."""
+        with self._connection() as conn:
+            memory_projects = conn.execute(
+                """
+                SELECT DISTINCT project_id
+                FROM memories
+                WHERE project_id IS NOT NULL AND project_id != ''
+                """
+            ).fetchall()
+            session_projects = conn.execute(
+                """
+                SELECT DISTINCT project_path
+                FROM sessions
+                WHERE project_path IS NOT NULL AND project_path != ''
+                """
+            ).fetchall()
+        projects = {row["project_id"] for row in memory_projects}
+        projects.update(row["project_path"] for row in session_projects)
+        return sorted(projects)
 
     def get_stats(self) -> dict:
         """Get memory statistics."""

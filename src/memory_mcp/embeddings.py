@@ -6,7 +6,9 @@ serves tests.
 
 import hashlib
 import re
+import threading
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from functools import lru_cache
 from typing import Protocol, runtime_checkable
 
@@ -166,6 +168,7 @@ class SentenceTransformerProvider(BaseEmbeddingProvider):
         self._expected_dim = expected_dim
         self._device = device
         self._model = None
+        self._lock = threading.Lock()
 
     @property
     def dimension(self) -> int:
@@ -176,22 +179,24 @@ class SentenceTransformerProvider(BaseEmbeddingProvider):
         return f"sentence-transformers:{self._model_name}"
 
     def _get_model(self):
-        """Lazy-load the model."""
+        """Lazy-load the model safely across threads."""
         if self._model is None:
-            from sentence_transformers import SentenceTransformer
+            with self._lock:
+                if self._model is None:
+                    from sentence_transformers import SentenceTransformer
 
-            log.info("Loading embedding model: {}", self._model_name)
-            device_kwargs = {} if self._device is None else {"device": self._device}
-            self._model = SentenceTransformer(self._model_name, **device_kwargs)
+                    log.info("Loading embedding model: {}", self._model_name)
+                    device_kwargs = {} if self._device is None else {"device": self._device}
+                    model = SentenceTransformer(self._model_name, **device_kwargs)
 
-            # Verify dimension matches
-            actual_dim = self._model.get_embedding_dimension()
-            if actual_dim != self._expected_dim:
-                log.warning(
-                    "Model dimension {} != expected {}. Update MEMORY_MCP_EMBEDDING_DIM.",
-                    actual_dim,
-                    self._expected_dim,
-                )
+                    actual_dim = model.get_embedding_dimension()
+                    if actual_dim != self._expected_dim:
+                        log.warning(
+                            "Model dimension {} != expected {}. Update MEMORY_MCP_EMBEDDING_DIM.",
+                            actual_dim,
+                            self._expected_dim,
+                        )
+                    self._model = model
         return self._model
 
     def embed(self, text: str) -> np.ndarray:
@@ -221,8 +226,8 @@ class CachedEmbeddingProvider(BaseEmbeddingProvider):
     def __init__(self, provider: EmbeddingProvider, cache_size: int = 1000):
         self._provider = provider
         self._cache_size = cache_size
-        self._cache: dict[str, np.ndarray] = {}
-        self._cache_order: list[str] = []  # LRU tracking
+        self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._lock = threading.Lock()
 
     @property
     def dimension(self) -> int:
@@ -236,74 +241,72 @@ class CachedEmbeddingProvider(BaseEmbeddingProvider):
         """Generate cache key from text."""
         return hashlib.md5(text.encode()).hexdigest()
 
-    def _evict_if_needed(self) -> None:
-        """Evict oldest entries if cache is full."""
-        while len(self._cache) >= self._cache_size and self._cache_order:
-            oldest = self._cache_order.pop(0)
-            self._cache.pop(oldest, None)
+    def _put_unlocked(self, key: str, embedding: np.ndarray) -> None:
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            self._cache[key] = embedding
+            return
+        while len(self._cache) >= self._cache_size and self._cache:
+            self._cache.popitem(last=False)
+        if self._cache_size > 0:
+            self._cache[key] = embedding
 
     def embed(self, text: str) -> np.ndarray:
-        """Generate embedding with caching."""
+        """Generate embedding with O(1) thread-safe LRU caching."""
         key = self._cache_key(text)
 
-        if key in self._cache:
-            # Move to end (most recently used)
-            if key in self._cache_order:
-                self._cache_order.remove(key)
-            self._cache_order.append(key)
-            return self._cache[key]
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._cache.move_to_end(key)
+                return cached
 
-        # Compute and cache
         embedding = self._provider.embed(text)
-        self._evict_if_needed()
-        self._cache[key] = embedding
-        self._cache_order.append(key)
+        with self._lock:
+            self._put_unlocked(key, embedding)
         return embedding
 
     def embed_batch(self, texts: list[str]) -> list[np.ndarray]:
         """Generate embeddings with caching for batch."""
-        results = []
-        uncached_texts = []
-        uncached_indices = []
+        results: list[np.ndarray | None] = []
+        uncached_texts: list[str] = []
+        uncached_indices: list[int] = []
 
-        # Check cache first
-        for i, text in enumerate(texts):
-            key = self._cache_key(text)
-            if key in self._cache:
-                results.append(self._cache[key])
-                # Update LRU
-                if key in self._cache_order:
-                    self._cache_order.remove(key)
-                self._cache_order.append(key)
-            else:
-                results.append(None)  # Placeholder
-                uncached_texts.append(text)
-                uncached_indices.append(i)
+        with self._lock:
+            for i, text in enumerate(texts):
+                key = self._cache_key(text)
+                cached = self._cache.get(key)
+                if cached is not None:
+                    self._cache.move_to_end(key)
+                    results.append(cached)
+                else:
+                    results.append(None)
+                    uncached_texts.append(text)
+                    uncached_indices.append(i)
 
-        # Batch compute uncached
         if uncached_texts:
             new_embeddings = self._provider.embed_batch(uncached_texts)
-            for idx, text, embedding in zip(uncached_indices, uncached_texts, new_embeddings):
-                key = self._cache_key(text)
-                self._evict_if_needed()
-                self._cache[key] = embedding
-                self._cache_order.append(key)
-                results[idx] = embedding
+            with self._lock:
+                for idx, text, embedding in zip(uncached_indices, uncached_texts, new_embeddings):
+                    self._put_unlocked(self._cache_key(text), embedding)
+                    results[idx] = embedding
 
-        return results
+        return [e for e in results if e is not None]
 
     def cache_stats(self) -> dict:
         """Return cache statistics."""
+        with self._lock:
+            size = len(self._cache)
         return {
-            "size": len(self._cache),
+            "size": size,
             "max_size": self._cache_size,
             "provider": self._provider.name,
         }
 
     def clear_cache(self) -> None:
         """Clear the embedding cache."""
-        self._cache.clear()
-        self._cache_order.clear()
+        with self._lock:
+            self._cache.clear()
 
 
 # ========== Provider Factory ==========
