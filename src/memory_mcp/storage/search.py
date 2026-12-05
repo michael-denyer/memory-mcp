@@ -6,11 +6,6 @@ import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from memory_mcp.categories import (
-    compute_helpfulness_with_decay,
-    compute_intent_boost,
-    infer_query_intent,
-)
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
     Memory,
@@ -22,8 +17,15 @@ from memory_mcp.models import (
     ScoreBreakdown,
     TrustReason,
 )
-from memory_mcp.scope import Scope
-from memory_mcp.scoring import _compute_recency_score as recency_score
+from memory_mcp.scope import ALL_PROJECTS, Scope
+from memory_mcp.scoring import (
+    _compute_recency_score as recency_score,
+)
+from memory_mcp.scoring import (
+    compute_helpfulness_with_decay,
+    compute_intent_boost,
+    infer_query_intent,
+)
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.predictions import record_access_sequence, warm_predicted_cache
 from memory_mcp.storage.reader import _compute_trust_decay, _rows_to_memories, list_scope
@@ -117,7 +119,7 @@ def _compute_access_score(db: Database, access_count: int, max_access: int) -> f
 
 
 def _get_fts_matches(
-    db: Database, query: str, conn: sqlite3.Connection, limit: int = 50, scope: Scope = Scope()
+    db: Database, query: str, conn: sqlite3.Connection, limit: int = 50, scope: Scope = ALL_PROJECTS
 ) -> dict[int, float]:
     """Get keyword matches from FTS5 with BM25 scores.
 
@@ -301,7 +303,10 @@ def _rank_hit(
     if keyword:
         boost_threshold = db.settings.hybrid_keyword_boost_threshold
         factor = 1 - similarity / boost_threshold if similarity < boost_threshold else 0.3
-        effective += db.settings.hybrid_keyword_weight * factor * (keyword - similarity)
+        weight = db.settings.hybrid_keyword_weight
+        blended = similarity + weight * factor * (keyword - similarity)
+        boost = weight * keyword if similarity < boost_threshold else 0
+        effective = min(1.0, max(similarity + boost, similarity, blended))
     if effective < threshold:
         return None
 
@@ -363,6 +368,17 @@ def _rank(
     keywords = (
         _get_fts_matches(db, query, conn, pool, scope) if db.settings.hybrid_search_enabled else {}
     )
+    missing = keywords.keys() - {row["id"] for row in rows}
+    if missing:
+        placeholders = ",".join("?" for _ in missing)
+        rows.extend(
+            conn.execute(
+                f"""SELECT m.*, vec_distance_cosine(v.embedding, ?) AS distance
+            FROM memory_vectors v JOIN memories m ON m.id=v.rowid
+            WHERE {predicate} AND m.id IN ({placeholders})""",
+                (vector, *params, *missing),
+            )
+        )
     intent = infer_query_intent(query)
     max_access = max((row["access_count"] for row in rows), default=1)
     hits = []
@@ -405,6 +421,7 @@ def recall(
     memory_types: list[MemoryType] | None = None,
     expand_relations: bool | None = None,
     project_id: str | None = None,
+    read_only: bool = False,
     *,
     scope: Scope | None = None,
     session_id: str | None = None,
@@ -419,19 +436,20 @@ def recall(
         scope = Scope(scope.owners, tuple(memory_types))
     expand = db.settings.recall_expand_relations if expand_relations is None else expand_relations
     vector = db._embedding_engine.embed(query).tobytes()
-    with db.transaction() as conn:
+    with db._connection() if read_only else db.transaction() as conn:
         hits, gated = _rank(db, conn, query, vector, scope, weights, threshold, limit * 3)
         direct = _hydrate(db, conn, hits[:limit])
         memories = expand_via_relations(db, direct, scope=scope) if expand else direct
-        record_retrieval_event(
-            db,
-            query,
-            [m.id for m in memories],
-            [m.similarity or 0.0 for m in memories],
-            session_id=session_id,
-            project_id=project_id,
-        )
-        _deliver(db, conn, direct, scope)
+        if not read_only:
+            record_retrieval_event(
+                db,
+                query,
+                [m.id for m in memories],
+                [m.similarity or 0.0 for m in memories],
+                session_id=session_id,
+                project_id=project_id,
+            )
+            _deliver(db, conn, direct, scope)
     confidence = "low"
     if direct:
         confidence = (
@@ -489,7 +507,7 @@ def expand_via_relations(
     max_per_memory: int | None = None,
     decay_factor: float | None = None,
     *,
-    scope: Scope = Scope(),
+    scope: Scope = ALL_PROJECTS,
 ) -> list[Memory]:
     """Expand recall results by traversing knowledge graph relations.
 
@@ -530,10 +548,11 @@ def expand_via_relations(
 
             # Handle supersedes specially - if this memory supersedes another,
             # we already have the newer version, skip the old one
-            if relation.relation_type == RelationType.SUPERSEDES:
-                if relation.from_memory_id == source_memory.id:
-                    # source supersedes related - skip related (it's outdated)
-                    continue
+            if (
+                relation.relation_type == RelationType.SUPERSEDES
+                and relation.from_memory_id == source_memory.id
+            ):
+                continue
 
             # Apply score decay from parent
             if source_memory.composite_score is not None:

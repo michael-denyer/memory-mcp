@@ -21,7 +21,7 @@ and validate the schema before a connection becomes available.
 - [Scope](../src/memory_mcp/scope.py) constrains candidate queries. [Search](../src/memory_mcp/storage/search.py) ranks results and separates previews from delivery. The [reader](../src/memory_mcp/storage/reader.py) hydrates complete records and tags.
 - [Feedback](../src/memory_mcp/storage/feedback.py) accounts for exposures and usage. [Injection tracking](../src/memory_mcp/storage/injection_tracking.py) matches replies to deliveries. [Sessions](../src/memory_mcp/storage/sessions.py) handles episodic conversion.
 - [Hot cache](../src/memory_mcp/storage/hot_cache.py) controls promotion and eviction. [Maintenance](../src/memory_mcp/storage/maintenance.py) stages replacement vectors before switching the index.
-- [Embeddings](../src/memory_mcp/embeddings.py), [classification](../src/memory_mcp/ml_classification.py) and [scoring](../src/memory_mcp/scoring.py) supply inference and ranking policy. [Helpers](../src/memory_mcp/helpers.py) formats the results.
+- [Embeddings](../src/memory_mcp/embeddings.py), [classification](../src/memory_mcp/ml_classification.py) and [scoring](../src/memory_mcp/scoring.py) supply inference and ranking policy. [Formatting](../src/memory_mcp/formatting.py) prepares the results.
 
 See [configuration](../src/memory_mcp/config.py) for defaults and the
 [reference](REFERENCE.md) for client options.

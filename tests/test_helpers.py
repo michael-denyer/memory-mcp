@@ -1,6 +1,6 @@
 """Tests for pure helper functions used by the server and the CLI hooks."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from memory_mcp.helpers import format_hot_cache_for_injection
 from memory_mcp.models import Memory, MemorySource, MemoryType
@@ -19,7 +19,7 @@ def _memory(memory_id: int, content: str, tags: list[str]) -> Memory:
         tags=tags,
         access_count=0,
         last_accessed_at=None,
-        created_at=datetime(2026, 9, 11, tzinfo=timezone.utc),
+        created_at=datetime(2026, 9, 11, tzinfo=UTC),
     )
 
 

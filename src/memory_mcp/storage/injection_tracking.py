@@ -532,3 +532,68 @@ def mark_used_memories(
             for row in rows
             if any(token.casefold() in response for token in distinctive_tokens(row["content"]))
         )
+
+
+def get_injection_overview(db: Database) -> dict:
+    """Return today/week counts and all-time counts grouped by resource."""
+    with db._connection() as conn:
+        today = conn.execute(
+            "SELECT COUNT(*) FROM injection_log WHERE injected_at >= date('now')"
+        ).fetchone()[0]
+        week = conn.execute(
+            "SELECT COUNT(*) FROM injection_log WHERE injected_at >= date('now', '-7 days')"
+        ).fetchone()[0]
+        by_resource = {
+            row["resource"]: row["count"]
+            for row in conn.execute(
+                "SELECT resource, COUNT(*) as count FROM injection_log GROUP BY resource"
+            )
+        }
+    return {"today": today, "week": week, "by_resource": by_resource}
+
+
+def count_injections(db: Database, days: int = 7, resource: str | None = None) -> int:
+    """Count injections matching day window and optional resource filter."""
+    params: list = [f"-{days} days"]
+    resource_filter = ""
+    if resource:
+        resource_filter = "AND resource = ?"
+        params.append(resource)
+    with db._connection() as conn:
+        return conn.execute(
+            f"SELECT COUNT(*) FROM injection_log "
+            f"WHERE injected_at >= datetime('now', ?) {resource_filter}",
+            params,
+        ).fetchone()[0]
+
+
+def list_injections(
+    db: Database,
+    days: int = 7,
+    resource: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    """List recent injections joined with memory content."""
+    params: list = [f"-{days} days"]
+    resource_filter = ""
+    if resource:
+        resource_filter = "AND il.resource = ?"
+        params.append(resource)
+    params.extend([limit, offset])
+
+    with db._connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT il.id, il.memory_id, il.resource, il.injected_at, il.session_id,
+                   m.content
+            FROM injection_log il
+            LEFT JOIN memories m ON m.id = il.memory_id
+            WHERE il.injected_at >= datetime('now', ?)
+            {resource_filter}
+            ORDER BY il.injected_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            params,
+        ).fetchall()
+    return [dict(row) for row in rows]

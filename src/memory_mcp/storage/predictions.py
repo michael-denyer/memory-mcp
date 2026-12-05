@@ -6,7 +6,8 @@ from datetime import datetime, timedelta
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import AccessPattern, PredictionResult, PromotionSource
-from memory_mcp.scope import Scope
+from memory_mcp.scope import ALL_PROJECTS, Scope
+from memory_mcp.scoring import utc_now
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.hot_cache import promote_to_hot
 from memory_mcp.storage.reader import get_memory
@@ -47,7 +48,7 @@ def get_access_patterns(
     memory_id: int,
     limit: int = 10,
     *,
-    scope: Scope = Scope(),
+    scope: Scope = ALL_PROJECTS,
 ) -> list[AccessPattern]:
     """Get learned access patterns from a memory.
 
@@ -80,8 +81,9 @@ def predict_next_memories(
     memory_id: int,
     threshold: float | None = None,
     limit: int | None = None,
+    project_id: str | None = None,
     *,
-    scope: Scope = Scope(),
+    scope: Scope = ALL_PROJECTS,
 ) -> list[PredictionResult]:
     """Predict which memories might be needed after accessing memory_id.
 
@@ -89,6 +91,7 @@ def predict_next_memories(
         memory_id: The memory just accessed
         threshold: Minimum probability for prediction (default from settings)
         limit: Maximum predictions (default from settings)
+        project_id: Optional project scope filter for predicted memories
 
     Returns:
         List of predicted memories with probabilities.
@@ -99,6 +102,8 @@ def predict_next_memories(
     threshold = threshold if threshold is not None else db.settings.prediction_threshold
     limit = limit if limit is not None else db.settings.max_predictions
 
+    if project_id and db.settings.project_filter_hot_cache:
+        scope = Scope.project(project_id, db.settings.project_include_global)
     patterns = get_access_patterns(db, memory_id, limit=limit, scope=scope)
 
     results: list[PredictionResult] = []
@@ -128,7 +133,7 @@ def warm_predicted_cache(
     db: Database,
     memory_id: int,
     *,
-    scope: Scope = Scope(),
+    scope: Scope = ALL_PROJECTS,
 ) -> list[int]:
     """Pre-warm hot cache with predicted next memories.
 
@@ -164,8 +169,8 @@ def decay_old_sequences(db: Database) -> int:
     Reduces count by half for old sequences. Removes if count drops to 0.
     Returns number of sequences affected.
     """
-    cutoff = datetime.now() - timedelta(days=db.settings.sequence_decay_days)
-    # Use space-separated format to match SQLite CURRENT_TIMESTAMP
+    cutoff = utc_now() - timedelta(days=db.settings.sequence_decay_days)
+    # Use space-separated UTC format to match SQLite CURRENT_TIMESTAMP
     cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S")
 
     with db.transaction() as conn:

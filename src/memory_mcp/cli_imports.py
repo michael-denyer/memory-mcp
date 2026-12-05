@@ -6,14 +6,12 @@ import uuid
 from pathlib import Path
 
 import click
-from rich.console import Console
 
 from memory_mcp.config import find_bootstrap_files, get_settings
 from memory_mcp.logging import get_logger
 from memory_mcp.project import get_current_project_id
 from memory_mcp.storage import MemorySource, MemoryType, Storage
 
-console = Console()
 log = get_logger("cli")
 
 
@@ -31,6 +29,9 @@ log = get_logger("cli")
 @click.pass_context
 def seed(ctx: click.Context, file: str, memory_type: str, promote: bool) -> None:
     """Seed memories from a file (e.g., CLAUDE.md)."""
+    from rich import get_console
+
+    console = get_console()
     use_json = ctx.obj["json"]
     path = Path(file).expanduser().resolve()
     storage = Storage(get_settings())
@@ -138,15 +139,15 @@ def bootstrap(
         memory-mcp-cli --json bootstrap
     """
     settings = get_settings()
+    from rich import get_console
+
+    console = get_console()
     use_json = ctx.obj["json"]
 
     root = Path(root_path).expanduser().resolve()
 
     # Determine files to process
-    if files:
-        file_paths = [root / f for f in files]
-    else:
-        file_paths = find_bootstrap_files(root)
+    file_paths = [root / f for f in files] if files else find_bootstrap_files(root)
 
     # Handle empty repo case
     if not file_paths:
@@ -259,6 +260,9 @@ def import_beads(
     """
     import subprocess
 
+    from rich import get_console
+
+    console = get_console()
     use_json = ctx.obj["json"]
     settings = get_settings()
 
@@ -282,10 +286,10 @@ def import_beads(
                 click.echo(
                     "Error: bd command not found. Install beads or pipe JSONL to stdin.", err=True
                 )
-                raise SystemExit(1)
+                raise SystemExit(1) from None
             except subprocess.TimeoutExpired:
                 click.echo("Error: bd export timed out", err=True)
-                raise SystemExit(1)
+                raise SystemExit(1) from None
         else:
             content = sys.stdin.read()
 

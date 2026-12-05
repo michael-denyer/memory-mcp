@@ -107,45 +107,50 @@ graph TB
 src/memory_mcp/
 ├── server/             # MCP server package
 │   ├── __init__.py     # Exports main(), mcp app
-│   ├── app.py          # FastMCP setup, resources, lifespan
-│   └── tools/          # Tool implementations by domain
-│       ├── cold_storage.py   # remember, recall, forget, list
-│       ├── hot_cache.py      # promote, demote, pin, unpin
-│       ├── seeding.py        # seed_from_text, bootstrap_project
-│       ├── trust.py          # validate_memory, invalidate_memory
-│       ├── relationships.py  # link/unlink_memories, get_related
-│       ├── contradictions.py # find/mark/resolve contradictions
-│       ├── sessions.py       # session lifecycle tools
-│       ├── maintenance.py    # db_maintenance, cleanup, info
-│       ├── predictions.py    # access_patterns, predict_next
-│       ├── retrieval.py      # mark_memory_used, quality stats
-│       └── consolidation.py  # preview/run consolidation
+│   ├── app.py          # FastMCP setup, resources, session tracking
+│   └── tools/          # 17 MCP tools across 7 modules
+│       ├── cold_storage.py   # remember, update_memory, recall, forget, list_memories, memory_stats
+│       ├── hot_cache.py      # hot_cache_status, promote, demote, pin, unpin
+│       ├── seeding.py        # bootstrap_project
+│       ├── relationships.py  # link_memories, get_related_memories
+│       ├── sessions.py       # end_session
+│       ├── maintenance.py    # db_maintenance
+│       └── retrieval.py      # mark_memory_used
 ├── storage/            # Storage package
-│   ├── __init__.py     # Exports Storage class
-│   ├── core.py         # Storage class, transactions, schema
-│   ├── memory_crud.py  # store_memory, delete_memory, get_memory
-│   ├── search.py       # recall, vector search, scoring
-│   ├── hot_cache.py    # promote, demote, eviction logic
-│   ├── trust.py        # adjust_trust, get_trust_history
-│   ├── relationships.py # link_memories, knowledge graph
-│   ├── contradictions.py # find/resolve contradictions
-│   ├── sessions.py     # session lifecycle, episodic memory
-│   ├── consolidation.py # memory merging logic
-│   ├── retrieval.py    # RAG quality tracking
-│   ├── maintenance.py  # cleanup, rebuild, vacuum
+│   ├── __init__.py     # Exports Storage class and domain types
+│   ├── core.py         # Database, transactions, schema
+│   ├── facade.py       # Storage method bindings
+│   ├── memory_crud.py  # store_memory, update_memory, delete_memory, get_memory, list_memories
+│   ├── search.py       # recall, FTS5 hybrid search, composite scoring
+│   ├── hot_cache.py    # promote, demote, pin, eviction, atomic metrics
+│   ├── trust.py        # adjust_trust, get_trust_history, auto-promotion
+│   ├── relationships.py # link_memories, knowledge graph queries
+│   ├── sessions.py     # session lifecycle, episodic promotion
+│   ├── consolidation.py # memory cluster detection and merging
+│   ├── retrieval.py    # retrieval tracking and hot-cache assembly
+│   ├── predictions.py  # Markov access sequence prediction
+│   ├── maintenance.py  # vacuum, analyze, retention cleanups, vector rebuild
 │   ├── audit.py        # audit history logging
-│   ├── seeding.py      # bootstrap, seed operations
-│   └── salience.py     # salience score computation
-├── config.py           # Settings with environment variable loading
-├── cli.py              # CLI commands for hooks and administration
-├── embeddings.py       # Embedding providers (sentence-transformers, MLX)
+│   ├── bootstrap.py    # bootstrap from documentation files
+│   └── injection_tracking.py # injection log and response auto-marking
+├── dashboard/          # Loopback-only FastAPI + HTMX web dashboard
+├── categorization.py   # Type parsing, category inference, category policies
+├── clustering.py       # Semantic display clustering
+├── formatting.py       # LLM recall and hot-cache injection formatters
+├── scoring.py          # UTC helpers, importance, salience, helpfulness, intent
+├── helpers.py          # Re-export facade for helper modules
+├── redaction.py        # Secret redaction before storage
+├── config.py           # Settings with MEMORY_MCP_ environment loading
+├── cli.py              # CLI commands for Claude Code hooks and administration
+├── embeddings.py       # SentenceTransformerProvider + thread-safe LRU cache
+├── ml_classification.py # Prototype embedding category classifier
+├── project.py          # Git repository project detection
 ├── responses.py        # Pydantic response models for MCP tools
-├── models.py           # Enums and dataclasses (domain models)
-├── migrations.py       # Database schema and version migrations
-├── helpers.py          # Helper functions for tools
-├── text_parsing.py     # Content chunking for seeding
-├── logging.py          # Structured logging configuration
-└── metrics.py          # Metrics collection and observability
+├── models.py           # StrEnum domain types and dataclasses
+├── migrations.py       # Database schema and versioned migrations
+├── text_parsing.py     # Markdown and plain-text chunking
+├── logging.py          # Structured stderr logging configuration
+└── metrics.py          # In-memory metrics re-exports
 ```
 
 ### Module Dependencies
@@ -196,13 +201,13 @@ graph TB
 | `responses.py` | Pydantic models for tool return types |
 | `models.py` | Domain enums (MemoryType, TrustReason) and dataclasses (Memory, Session) |
 | `migrations.py` | Database schema definition and version migrations |
-| `embeddings.py` | Embedding abstraction (MLX on Apple Silicon, else ST) |
+| `embeddings.py` | Embedding abstraction (`sentence-transformers`) with thread-safe LRU cache |
 | `logging.py` | Loguru configuration, stderr output for MCP compatibility |
 | `metrics.py` | Counters, gauges, and metric recording helpers |
 
 ### Why This Structure?
 
-1. **Single responsibility**: Each mixin handles one domain (trust, search, hot cache, etc.)
+1. Domain functions accept a database or connection and import their dependencies explicitly.
 2. **Thin server layer**: Tool modules adapt storage operations to MCP protocol
 3. **Swappable embeddings**: Backend detection allows hardware optimization
 4. **Backwards-compatible imports**: Package `__init__.py` re-exports preserve existing import paths
@@ -321,7 +326,7 @@ Power users can tune via environment variables, but sensible defaults mean most 
 
 ### Potential Enhancements
 
-1. **Semantic deduplication**: Merge near-duplicate memories automatically
+1. Review possible duplicates without automatically deleting distinct text.
 2. **Memory aging**: Archive very old, unused memories
 3. **Cross-project sharing**: Share patterns across projects
 4. **Embedding model migration**: Tools to rebuild vectors when changing models
