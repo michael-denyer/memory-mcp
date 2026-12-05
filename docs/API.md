@@ -42,6 +42,22 @@ remember(content="This project uses PostgreSQL with pgvector", memory_type="proj
 
 ---
 
+#### `update_memory`
+
+Update an existing memory in place while preserving access counts, trust, hot status, and knowledge graph links.
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `memory_id` | int | Yes | - | ID of memory to update |
+| `content` | string | No | `null` | Replacement content (re-embedded) |
+| `tags` | list[str] | No | `null` | Replacement tag list |
+| `category` | string | No | `null` | New subcategory |
+| `memory_type` | string | No | `null` | New memory type |
+
+**Returns**: `{success, message, memory}`
+
+---
+
 #### `recall`
 
 Semantic search with confidence gating and composite ranking.
@@ -68,13 +84,16 @@ Semantic search with confidence gating and composite ranking.
 
 #### `list_memories`
 
-Browse stored memories with pagination.
+Browse stored memories with pagination and filters.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `limit` | int | No | `20` | Maximum results |
 | `offset` | int | No | `0` | Skip first N results |
 | `memory_type` | string | No | `null` | Filter by type |
+| `tag` | string | No | `null` | Filter by exact tag |
+| `category` | string | No | `null` | Filter by category |
+| `include_all_projects` | bool | No | `false` | Return memories from all projects |
 
 ---
 
@@ -172,8 +191,8 @@ Bootstrap hot cache from project documentation files.
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `root_path` | string | No | `"."` | Project root directory |
-| `file_patterns` | list[str] | No | `null` | Specific files (auto-detects if null) |
-| `promote_to_hot` | bool | No | `true` | Promote to hot cache |
+| `file_patterns` | list[str] | No | `null` | Specific files relative to `root_path` (auto-detects if null; paths escaping `root_path` are rejected) |
+| `promote_to_hot` | bool | No | `false` | Promote to hot cache |
 | `memory_type` | string | No | `"project"` | Memory type for content |
 | `tags` | list[str] | No | `null` | Tags to apply |
 
@@ -390,14 +409,17 @@ All settings via environment variables with `MEMORY_MCP_` prefix.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DB_PATH` | `~/.memory-mcp/memory.db` | SQLite database location |
-| `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Sentence transformer model |
+| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Sentence transformer model |
 | `EMBEDDING_DIM` | `384` | Embedding dimension |
+| `EMBEDDING_DEVICE` | `null` | Torch device override (e.g. `cpu`) |
+| `REDACT_SECRETS` | `true` | Redact detected secrets before storage |
 
 ### Hot Cache
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HOT_CACHE_MAX_ITEMS` | `20` | Maximum hot cache size |
+| `HOT_CACHE_MAX_ITEMS` | `10` | Maximum hot cache size |
+| `PROMOTED_MAX_ITEMS` | `20` | Maximum promoted backing store size |
 | `PROMOTION_THRESHOLD` | `3` | Access count for auto-promotion |
 | `DEMOTION_DAYS` | `14` | Days without access before demotion |
 | `AUTO_PROMOTE` | `true` | Enable automatic promotion |

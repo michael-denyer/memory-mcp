@@ -44,17 +44,10 @@ def may_contain_secrets(text: str) -> bool:
 
 
 # Redaction patterns: (compiled_regex, replacement)
-# These are more specific than detection patterns - they match actual secret values
-_REDACTION_PATTERNS: list[tuple[re.Pattern, str]] = []
-
-
-def _init_redaction_patterns() -> None:
-    """Initialize compiled redaction patterns (lazy load)."""
-    global _REDACTION_PATTERNS
-    if _REDACTION_PATTERNS:
-        return
-
-    patterns = [
+# Compiled at import time so concurrent writers share an immutable tuple.
+_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), replacement)
+    for pattern, replacement in (
         # API keys with specific formats
         (r"sk-[A-Za-z0-9]{48,}", "[OPENAI_KEY_REDACTED]"),
         (r"ghp_[A-Za-z0-9]{36,}", "[GITHUB_PAT_REDACTED]"),
@@ -66,13 +59,12 @@ def _init_redaction_patterns() -> None:
             r"\s*[:=]\s*)['\"]?[A-Za-z0-9_\-./+]{8,}['\"]?",
             r"\1[REDACTED]",
         ),
-        # Connection strings with credentials
-        (r"(://[^:]+:)[^@]+(@)", r"\1[REDACTED]\2"),
+        # Connection strings with credentials (authority segment only: no spaces or slashes)
+        (r"(://[^:/\s]+:)[^@\s/]+(@)", r"\1[REDACTED]\2"),
         # Bearer tokens
         (r"(bearer\s+)[A-Za-z0-9\-_.]{20,}", r"\1[REDACTED]"),
-    ]
-
-    _REDACTION_PATTERNS.extend((re.compile(p, re.IGNORECASE), r) for p, r in patterns)
+    )
+)
 
 
 def redact_secrets(text: str) -> str:
@@ -87,8 +79,6 @@ def redact_secrets(text: str) -> str:
     Returns:
         Text with secrets redacted
     """
-    _init_redaction_patterns()
-
     result = text
     for pattern, replacement in _REDACTION_PATTERNS:
         result = pattern.sub(replacement, result)

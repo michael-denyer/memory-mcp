@@ -16,7 +16,8 @@ from memory_mcp.models import (
     ScoreBreakdown,
     TrustReason,
 )
-from memory_mcp.scope import Scope
+from memory_mcp.scope import ALL_PROJECTS, Scope
+from memory_mcp.scoring import ensure_utc, utc_now
 
 log = get_logger("storage.search")
 
@@ -64,7 +65,7 @@ class SearchMixin:
         """
         halflife_days = self.settings.recall_recency_halflife_days
         reference_time = last_accessed_at if last_accessed_at else created_at
-        days_old = (datetime.now() - reference_time).total_seconds() / 86400
+        days_old = max(0.0, (utc_now() - ensure_utc(reference_time)).total_seconds() / 86400)
         return 2 ** (-days_old / halflife_days)
 
     def _compute_trust_decay(
@@ -102,7 +103,9 @@ class SearchMixin:
 
         halflife_days = self._get_trust_decay_halflife(memory_type)
         reference_time = last_accessed_at if last_accessed_at else created_at
-        days_since_activity = (datetime.now() - reference_time).total_seconds() / 86400
+        days_since_activity = max(
+            0.0, (utc_now() - ensure_utc(reference_time)).total_seconds() / 86400
+        )
 
         # Base exponential decay
         base_decay = 2 ** (-days_since_activity / halflife_days)
@@ -125,34 +128,28 @@ class SearchMixin:
         return min(1.0, access_count / max_access)
 
     def _get_fts_matches(
-        self, query: str, conn: sqlite3.Connection, limit: int = 50, scope: Scope = Scope()
+        self, query: str, conn: sqlite3.Connection, limit: int = 50, scope: Scope = ALL_PROJECTS
     ) -> dict[int, float]:
-        """Get keyword matches from FTS5 with BM25 scores.
+        """Get keyword matches from FTS5 with monotonic rank-based scores.
 
-        Returns dict mapping memory_id to normalized keyword score (0-1).
-        Used for hybrid search to boost semantically weak but keyword-relevant results.
+        Returns dict mapping memory_id to keyword score in (0, 1].
+        Applies type/project filters at the SQL layer so FTS slots are not
+        consumed by out-of-scope memories.
         """
-        # Check if FTS table exists
         table_exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_fts'"
         ).fetchone()
         if not table_exists:
             return {}
 
-        # Escape FTS5 special characters and prepare query
-        # Note: We use exact word matching (no * suffix) for precision
-        # FTS5's Porter stemmer already handles word variations
         words = query.split()
         if not words:
             return {}
 
-        # Build query with OR logic (any word match)
-        # Escape double quotes in the query
         escaped_words = [w.replace('"', '""') for w in words if len(w) >= 2]
         if not escaped_words:
             return {}
 
-        # Use OR matching - any keyword match is useful
         fts_query = " OR ".join(f'"{w}"' for w in escaped_words)
 
         try:
@@ -168,22 +165,14 @@ class SearchMixin:
                 (fts_query, *params, limit),
             ).fetchall()
         except sqlite3.OperationalError:
-            # FTS match failed (malformed query, etc)
             return {}
 
         if not rows:
             return {}
 
-        # BM25 scores are negative (closer to 0 is better)
-        # Normalize to 0-1 range (best match = 1.0)
-        min_score = min(row["score"] for row in rows)
-        max_score = max(row["score"] for row in rows)
-        score_range = max_score - min_score if max_score != min_score else 1.0
-
-        return {
-            row["rowid"]: 1.0 - (row["score"] - min_score) / score_range if score_range else 1.0
-            for row in rows
-        }
+        # Rank-based score in (0, 1]: strictly positive and monotonic with BM25
+        # order, avoiding min-max collapse where the lowest match gets 0.0.
+        return {row["rowid"]: 1.0 / (1.0 + 0.15 * rank) for rank, row in enumerate(rows)}
 
     def _generate_recall_guidance(
         self,
@@ -299,6 +288,7 @@ class SearchMixin:
         memory_types: list[MemoryType] | None = None,
         expand_relations: bool | None = None,
         project_id: str | None = None,
+        read_only: bool = False,
         *,
         scope: Scope | None = None,
     ) -> RecallResult:
@@ -377,12 +367,25 @@ class SearchMixin:
             params = (query_embedding.tobytes(), *bindings, effective_limit * 3)
             rows = conn.execute(query_sql, params).fetchall()
 
-            # Get FTS keyword matches for hybrid search
+            # Get FTS keyword matches for hybrid search and union FTS-only hits
+            # so exact keyword/identifier matches outside vector top-K still surface.
             fts_matches: dict[int, float] = {}
             if self.settings.hybrid_search_enabled:
                 fts_matches = self._get_fts_matches(
                     query, conn, limit=effective_limit * 3, scope=scope
                 )
+                vec_ids = {row["id"] for row in rows}
+                fts_only_ids = [mid for mid in fts_matches if mid not in vec_ids]
+                if fts_only_ids:
+                    id_placeholders = ",".join("?" * len(fts_only_ids))
+                    fts_rows = conn.execute(
+                        f"""
+                        {base_select}
+                        WHERE m.id IN ({id_placeholders})
+                        """,
+                        [query_embedding.tobytes(), *fts_only_ids],
+                    ).fetchall()
+                    rows.extend(fts_rows)
 
             # Find max access count for normalization
             max_access = max((row["access_count"] for row in rows), default=1)
@@ -397,27 +400,28 @@ class SearchMixin:
                 similarity = 1 - row["distance"]  # cosine distance to similarity
                 memory_id = row["id"]
 
-                # Hybrid scoring: boost low-similarity results if they have keyword matches
-                # This helps catch cases like "FastAPI" matching "framework" queries
+                # Hybrid scoring: boost results with keyword matches without
+                # ever penalizing a strong semantic match.
                 keyword_score = fts_matches.get(memory_id, 0.0)
                 effective_similarity = similarity
 
                 if self.settings.hybrid_search_enabled and keyword_score > 0:
-                    # Apply keyword boost inversely proportional to semantic similarity
-                    # Low semantic = more keyword influence, high semantic = less keyword influence
                     if similarity < keyword_boost_threshold:
-                        # For low semantic matches, keyword score can significantly boost
                         boost_factor = 1 - (similarity / keyword_boost_threshold)
-                        effective_similarity = (
+                        blended = (
                             similarity * (1 - keyword_weight * boost_factor)
                             + keyword_score * keyword_weight * boost_factor
                         )
+                        effective_similarity = min(
+                            1.0,
+                            max(similarity, blended, similarity + keyword_weight * keyword_score),
+                        )
                     else:
-                        # For high semantic matches, small keyword bonus
-                        effective_similarity = (
+                        blended = (
                             similarity * (1 - keyword_weight * 0.3)
                             + keyword_score * keyword_weight * 0.3
                         )
+                        effective_similarity = min(1.0, max(similarity, blended))
 
                 if effective_similarity >= effective_threshold:
                     created_at = datetime.fromisoformat(row["created_at"])
@@ -493,49 +497,52 @@ class SearchMixin:
             # Take top results and update access counts and retrieved_count
             memories = candidates[:effective_limit]
             memory_ids_to_check = []
-            for memory in memories:
-                conn.execute(
-                    """
-                    UPDATE memories
-                    SET access_count = access_count + 1,
-                        retrieved_count = retrieved_count + 1,
-                        last_accessed_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    """,
-                    (memory.id,),
-                )
-                # Track for auto-promotion check (if not already hot)
-                if not memory.is_hot:
-                    memory_ids_to_check.append(memory.id)
-
-        # Check for auto-promotion outside the transaction
-        for memory_id in memory_ids_to_check:
-            self.check_auto_promote(memory_id)
-
-        # Record access sequences for predictive cache (if enabled)
-        if self.settings.predictive_cache_enabled and len(memories) >= 2:
-            memory_ids = [m.id for m in memories]
-            for i in range(len(memory_ids) - 1):
-                self.record_access_sequence(memory_ids[i], memory_ids[i + 1])
-
-        # Auto-warm hot cache with predicted next memories (based on top result)
-        if self.settings.predictive_cache_enabled and memories:
-            self.warm_predicted_cache(memories[0].id, scope=scope)
-
-        # Auto-strengthen trust for high-similarity matches (confidence-weighted)
-        if self.settings.trust_auto_strengthen_on_recall:
-            for memory in memories:
-                if (
-                    memory.similarity
-                    and memory.similarity >= self.settings.trust_high_similarity_threshold
-                ):
-                    # Confidence-weighted: similarity scales the boost
-                    self.adjust_trust(
-                        memory.id,
-                        reason=TrustReason.HIGH_SIMILARITY_HIT,
-                        delta=self.settings.trust_high_similarity_boost,
-                        similarity=memory.similarity,
+            if not read_only:
+                for memory in memories:
+                    conn.execute(
+                        """
+                        UPDATE memories
+                        SET access_count = access_count + 1,
+                            retrieved_count = retrieved_count + 1,
+                            last_accessed_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (memory.id,),
                     )
+                    # Track for auto-promotion check (if not already hot)
+                    if not memory.is_hot:
+                        memory_ids_to_check.append(memory.id)
+                conn.commit()
+
+        if not read_only:
+            # Check for auto-promotion outside the transaction
+            for memory_id in memory_ids_to_check:
+                self.check_auto_promote(memory_id)
+
+            # Record access sequences for predictive cache (if enabled)
+            if self.settings.predictive_cache_enabled and len(memories) >= 2:
+                memory_ids = [m.id for m in memories]
+                for i in range(len(memory_ids) - 1):
+                    self.record_access_sequence(memory_ids[i], memory_ids[i + 1])
+
+            # Auto-warm hot cache with predicted next memories (based on top result)
+            if self.settings.predictive_cache_enabled and memories:
+                self.warm_predicted_cache(memories[0].id, scope=scope)
+
+            # Auto-strengthen trust for high-similarity matches (confidence-weighted)
+            if self.settings.trust_auto_strengthen_on_recall:
+                for memory in memories:
+                    if (
+                        memory.similarity
+                        and memory.similarity >= self.settings.trust_high_similarity_threshold
+                    ):
+                        # Confidence-weighted: similarity scales the boost
+                        self.adjust_trust(
+                            memory.id,
+                            reason=TrustReason.HIGH_SIMILARITY_HIT,
+                            delta=self.settings.trust_high_similarity_boost,
+                            similarity=memory.similarity,
+                        )
 
         # Determine confidence level based on top result's similarity
         if not memories:
@@ -590,7 +597,7 @@ class SearchMixin:
         max_per_memory: int | None = None,
         decay_factor: float | None = None,
         *,
-        scope: Scope = Scope(),
+        scope: Scope = ALL_PROJECTS,
     ) -> list[Memory]:
         """Expand recall results by traversing knowledge graph relations.
 
@@ -631,10 +638,12 @@ class SearchMixin:
 
                 # Handle supersedes specially - if this memory supersedes another,
                 # we already have the newer version, skip the old one
-                if relation.relation_type == RelationType.SUPERSEDES:
-                    if relation.from_memory_id == source_memory.id:
-                        # source supersedes related - skip related (it's outdated)
-                        continue
+                if (
+                    relation.relation_type == RelationType.SUPERSEDES
+                    and relation.from_memory_id == source_memory.id
+                ):
+                    # source supersedes related - skip related (it's outdated)
+                    continue
 
                 # Apply score decay from parent
                 if source_memory.composite_score is not None:

@@ -7,8 +7,6 @@ import sqlite3
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 from memory_mcp.logging import get_logger, get_promotion_rejection_summary
 from memory_mcp.models import (
     AuditOperation,
@@ -17,9 +15,10 @@ from memory_mcp.models import (
     PromotionSource,
 )
 from memory_mcp.scope import Scope
+from memory_mcp.scoring import ensure_utc, utc_now
 
 if TYPE_CHECKING:
-    pass
+    import numpy as np
 
 log = get_logger("storage.hot_cache")
 
@@ -38,6 +37,11 @@ class HotCacheMixin:
                )""",
             (name, path, path),
         )
+
+    def _ensure_hot_cache_metrics(self) -> HotCacheMetrics:
+        """Return fresh hot cache metrics from SQLite."""
+        self._hot_cache_metrics = self._read_hot_cache_metrics()
+        return self._hot_cache_metrics
 
     def cache_scope(self, project_id: str | None, *, automatic: bool = False) -> Scope:
         if self.settings.project_filter_hot_cache and (
@@ -120,6 +124,8 @@ class HotCacheMixin:
         """
         if not memory_ids:
             return {}
+
+        import numpy as np
 
         with self._connection() as conn:
             placeholders = ",".join("?" * len(memory_ids))
@@ -340,7 +346,7 @@ class HotCacheMixin:
                 effective_demotion_days = int(base_demotion_days * multiplier)
 
                 # Check if stale based on effective threshold
-                days_since_access = (datetime.now() - last_activity).days
+                days_since_access = max(0, (utc_now() - ensure_utc(last_activity)).days)
                 if days_since_access >= effective_demotion_days:
                     stale_candidates.append(
                         (row["id"], category, effective_demotion_days, days_since_access)
