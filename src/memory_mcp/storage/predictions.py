@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from memory_mcp.helpers import utc_now
 from memory_mcp.logging import get_logger
 from memory_mcp.models import AccessPattern, PredictionResult, PromotionSource
+from memory_mcp.scoring import utc_now
 
 if TYPE_CHECKING:
     pass

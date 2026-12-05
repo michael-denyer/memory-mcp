@@ -5,7 +5,6 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
-from memory_mcp.helpers import ensure_utc, utc_now
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
     Memory,
@@ -17,6 +16,7 @@ from memory_mcp.models import (
     ScoreBreakdown,
     TrustReason,
 )
+from memory_mcp.scoring import ensure_utc, utc_now
 
 log = get_logger("storage.search")
 
@@ -675,10 +675,12 @@ class SearchMixin:
 
                 # Handle supersedes specially - if this memory supersedes another,
                 # we already have the newer version, skip the old one
-                if relation.relation_type == RelationType.SUPERSEDES:
-                    if relation.from_memory_id == source_memory.id:
-                        # source supersedes related - skip related (it's outdated)
-                        continue
+                if (
+                    relation.relation_type == RelationType.SUPERSEDES
+                    and relation.from_memory_id == source_memory.id
+                ):
+                    # source supersedes related - skip related (it's outdated)
+                    continue
 
                 # Apply score decay from parent
                 if source_memory.composite_score is not None:

@@ -7,11 +7,8 @@ import os
 import re
 import sqlite3
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-import numpy as np
-
-from memory_mcp.embeddings import content_hash
-from memory_mcp.helpers import ensure_utc, utc_now
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
     AuditOperation,
@@ -20,8 +17,13 @@ from memory_mcp.models import (
     MemoryType,
     PromotionSource,
     RelationType,
+    content_hash,
 )
 from memory_mcp.redaction import redact_secrets
+from memory_mcp.scoring import ensure_utc, utc_now
+
+if TYPE_CHECKING:
+    import numpy as np
 
 log = get_logger("storage.memory_crud")
 
@@ -739,7 +741,7 @@ class MemoryCrudMixin:
 
     def _get_row_value(self, row: sqlite3.Row, column: str, default=None):
         """Get column value from row, returning default if column doesn't exist."""
-        return row[column] if column in row.keys() else default
+        return row[column] if column in set(row.keys()) else default
 
     def _row_to_memory(
         self,

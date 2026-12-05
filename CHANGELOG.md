@@ -6,10 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`update_memory` MCP tool** - Edit a memory's content, tags, category, or type in place without losing access counts, helpfulness stats, hot/pinned status, or knowledge graph edges.
+- **Secret redaction before storage** - `store_memory` and `update_memory` run `redact_secrets()` by default (`MEMORY_MCP_REDACT_SECRETS=true`).
+- **Tag, category, and project filters on `list_memories`** - Matches `recall` project scoping by default, with `include_all_projects=true` to opt out.
+- **Dashboard CSRF protection** - Rejects cross-origin `POST`/`PUT`/`PATCH`/`DELETE` requests with HTTP 403.
+
 ### Changed
 
+- **Hybrid FTS5 search unions keyword and vector candidates** - Exact keyword matches outside the vector top-K now enter ranking, and keyword scoring never lowers a strong vector similarity score.
+- **`bootstrap_project` aligns with CLI defaults** - `promote_to_hot` now defaults to `false`, and `file_patterns` outside `root_path` are rejected.
+- **MCP tool enums use `Literal[...]`** - Tool schemas advertise valid enum values directly to MCP clients.
+- **Dashboard search is read-only and non-blocking** - `/api/memories/search` calls `recall(..., read_only=True)`, routes run as sync FastAPI handlers on the threadpool, and raw SQL helpers live on `Storage`.
+- **Faster hook startup and modular helpers** - Deferred `numpy`, `rich`, and `importlib.metadata` imports on SQL-only CLI paths, replaced the `tail` subprocess in `log-response` with pure Python, and split `helpers.py` into `categorization.py`, `clustering.py`, `formatting.py`, and `scoring.py`.
+- **Expanded Ruff checks and container entrypoint** - Enabled `B`, `UP`, `SIM`, and `DTZ` lint rules, updated `ruff-pre-commit` to `v0.17.5`, switched `Dockerfile` to `ENTRYPOINT ["memory-mcp"]` with `HF_HOME`, and made `scripts/bump-version.sh` cross-platform.
 - **Docker images pinned by digest** - The `Dockerfile` pins `python:3.11-slim` and `ghcr.io/astral-sh/uv:0.13.9`
   (previously `uv:latest`) by digest, and Dependabot now updates both weekly.
+
+### Fixed
+
+- **Stop double-counting `retrieved_count`** - `record_retrieval_event` no longer increments `retrieved_count` a second time after `recall()`.
+- **Update `utility_score` on hook auto-mark** - `mark_used_memories` now recomputes Bayesian `utility_score` and scopes injections to the current project.
+- **Isolate all hot-cache slots by project** - `get_recent_recalls` and `predict_next_memories` now respect `project_id`.
+- **Stop false-positive auto-contradictions** - Added a conflict heuristic so elaborations on an existing fact are no longer tagged `contradicts`.
+- **Fix UTC vs local-time decay math** - Standardized decay and staleness calculations on UTC to match SQLite `CURRENT_TIMESTAMP`.
+- **Consolidation and merge safety** - Consolidation now excludes pinned memories from clusters, never merges across projects, reuses persisted vectors via matrix multiply, and repoints relationships; semantic merges keep project-scoped hashes and use `DELETE`+`INSERT` on `vec0`.
+- **Wire retention cleanups into `maintenance()`** - `Storage.maintenance()` now prunes old injections, retrieval events, stale memories, old access sequences, and injection stamp files; Stop-hook maintenance is throttled to once per hour.
+- **Atomic cross-process hot-cache metrics and thread safety** - Replaced the in-memory metrics blob with atomic SQL counter updates inside caller transactions, moved `CachedEmbeddingProvider` to a locked `OrderedDict`, fixed `provider=None` crashes in `ml_classification`, and fixed dashboard `index()`/`api_stats()` to read `storage.db_path`.
 
 ## [0.9.0] - 2026-11-10
 

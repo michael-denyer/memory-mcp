@@ -186,7 +186,7 @@ class TestThreadSafety:
         # Run 20 concurrent writes
         with ThreadPoolExecutor(max_workers=10) as executor:
             futures = [executor.submit(write_memory, i) for i in range(20)]
-            for f in as_completed(futures):
+            for _f in as_completed(futures):
                 pass  # Wait for all
 
         assert len(errors) == 0, f"Errors during concurrent writes: {errors}"
@@ -211,7 +211,7 @@ class TestThreadSafety:
 
         with ThreadPoolExecutor(max_workers=10) as executor:
             futures = [executor.submit(mixed_operations, i) for i in range(20)]
-            for f in as_completed(futures):
+            for _f in as_completed(futures):
                 pass
 
         assert len(errors) == 0, f"Errors during concurrent ops: {errors}"
