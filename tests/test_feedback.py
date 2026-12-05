@@ -98,3 +98,54 @@ def test_failed_delivery_rolls_back_all_counters(temp_settings, monkeypatch):
     assert m.retrieved_count == m.exposure_count == m.access_count == 0
     assert not s.get_recent_injections()
     s.close()
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_related_mcp_delivery_shares_batch_and_excludes_other_projects(temp_settings, retain):
+    from memory_mcp.project import get_current_project_id
+    from memory_mcp.server import create_server
+    from memory_mcp.storage import RelationType
+
+    temp_settings.retrieval_tracking_enabled = retain
+    s = Storage(temp_settings)
+    owner = get_current_project_id()
+    query = "prepare release with coordinator_a"
+    s.store_memory(query, MemoryType.PROJECT, project_id=owner)
+    s.store_memory("verify_checksum metadata", MemoryType.PROJECT, project_id=owner)
+    s.store_memory("private", MemoryType.PROJECT, project_id="other")
+    for mid in (2, 3):
+        s.link_memories(1, mid, RelationType.DEPENDS_ON)
+    s.link_memories(2, 1, RelationType.RELATES_TO)
+
+    async def exercise():
+        async with Client(create_server(s)) as client:
+            response = await client.call_tool(
+                "recall",
+                {
+                    "query": query,
+                    "limit": 1,
+                    "session_id": "s",
+                    "include_related": True,
+                    "expand_relations": False,
+                },
+            )
+            related = response.structured_content["related_memories"]
+            assert [r["memory"]["id"] for r in related] == [2]
+
+    try:
+        asyncio.run(exercise())
+        with s._connection() as conn:
+            assert conn.execute("SELECT count(*) FROM retrieval_events").fetchone()[0] == 2 * retain
+            assert tuple(
+                conn.execute(
+                    "SELECT count(*), count(DISTINCT batch_id) FROM injection_log "
+                    "WHERE session_id='s'"
+                ).fetchone()
+            ) == (2, 1)
+        assert s.get_memory(2).access_count == 0
+        assert s.get_memory(2).retrieved_count == 1
+        assert s.mark_retrieval_used(2, session_id="s") == 1
+        assert s.get_memory(3).exposure_count == 0
+        assert s.get_graph_data(limit=1)["edges"] == []
+    finally:
+        s.close()

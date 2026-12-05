@@ -29,7 +29,7 @@ from memory_mcp.scoring import (
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.predictions import record_access_sequence, warm_predicted_cache
 from memory_mcp.storage.reader import _compute_trust_decay, _rows_to_memories, list_scope
-from memory_mcp.storage.relationships import get_related
+from memory_mcp.storage.relationships import get_related, related_context
 from memory_mcp.storage.retrieval import record_retrieval_event
 from memory_mcp.storage.trust import adjust_trust, check_auto_promote
 
@@ -425,6 +425,7 @@ def recall(
     *,
     scope: Scope | None = None,
     session_id: str | None = None,
+    include_related: bool = False,
 ) -> RecallResult:
     """Rank scoped matches and deliver them as one storage operation."""
     effective_mode = mode or RecallMode.BALANCED
@@ -440,12 +441,14 @@ def recall(
         hits, gated = _rank(db, conn, query, vector, scope, weights, threshold, limit * 3)
         direct = _hydrate(db, conn, hits[:limit])
         memories = expand_via_relations(db, direct, scope=scope) if expand else direct
+        related = related_context(db, memories, scope) if include_related and memories else None
         if not read_only:
+            delivered = memories + [m for m, _ in related] if related else memories
             record_retrieval_event(
                 db,
                 query,
-                [m.id for m in memories],
-                [m.similarity or 0.0 for m in memories],
+                [m.id for m in delivered],
+                [m.similarity or 0.0 for m in delivered],
                 session_id=session_id,
                 project_id=project_id,
             )
@@ -457,6 +460,7 @@ def recall(
         )
     return RecallResult(
         memories=memories,
+        related=related,
         confidence=confidence,
         gated_count=gated,
         mode=effective_mode,
@@ -537,7 +541,7 @@ def expand_via_relations(
 
     for source_memory in memories:
         # Get related memories (1-hop only)
-        related = get_related(db, source_memory.id, direction="both")
+        related = get_related(db, source_memory.id, scope=scope)
 
         added_count = 0
         for related_memory, relation in related:
