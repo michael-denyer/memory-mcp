@@ -96,7 +96,7 @@ The CLI (`memory-mcp-cli`) and MCP tools power the plugin internally.
 
 ## Key Features by Version
 
-### v0.9.0 (Current)
+### v0.10.0
 - **Hook-injected hot cache**: `memory-mcp-cli hot-cache` runs on `SessionStart` (`--force`) and `UserPromptSubmit`, with per-session injection stamps under `<db_dir>/injected/`
 - **In-place memory edits**: `update_memory` MCP tool edits content, tags, category, or type without losing access stats or knowledge graph edges
 - **Single embedding backend**: `sentence-transformers` on every platform (configurable device via `MEMORY_MCP_EMBEDDING_DEVICE`)
@@ -162,14 +162,8 @@ uv run ruff format .          # Format
 
 ## Release Process
 
-Use `/release <version>` which runs the standard pre-release checklist.
-
-**Project-specific step**: Run `./scripts/bump-version.sh <version>` first to update:
-- `pyproject.toml` (source of truth)
-- `server.json` (MCP registry manifest)
-- `.claude-plugin/plugin.json` (Claude Code plugin manifest)
-- `.claude-plugin/marketplace.json` (plugin listing)
-
-The publish workflow (triggered by creating the GitHub release) publishes to PyPI only.
-MCP Registry updates are manual — follow the steps in the `/release`
-skill (registry publish needs an interactive GitHub OAuth login).
+Run `./scripts/bump-version.sh <version>` to update the package, lockfile,
+registry and plugin manifests. Update the bundled skill version and changelog
+in the same PR. Once push CI passes on the merged commit on `main`, tag it
+`v<version>` and publish the GitHub release. The publish workflow builds
+the distributions, uploads them to PyPI and publishes the MCP Registry entry.
