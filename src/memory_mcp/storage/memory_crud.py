@@ -7,9 +7,7 @@ import os
 import sqlite3
 from datetime import datetime
 from functools import cached_property
-from typing import NamedTuple
-
-import numpy as np
+from typing import TYPE_CHECKING, NamedTuple
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
@@ -20,7 +18,12 @@ from memory_mcp.models import (
     PromotionSource,
     RelationType,
 )
+from memory_mcp.redaction import redact_secrets
 from memory_mcp.scope import Scope, memory_key
+from memory_mcp.scoring import ensure_utc, utc_now
+
+if TYPE_CHECKING:
+    import numpy as np
 
 log = get_logger("storage.memory_crud")
 
@@ -128,7 +131,7 @@ class MemoryCrudMixin:
         return get_classifier(self._embedding_engine)
 
     def classify_category(self, content: str, embedding: np.ndarray | None = None) -> str | None:
-        from memory_mcp.categories import infer_category
+        from memory_mcp.categorization import infer_category
 
         if self.settings.ml_classification_enabled:
             vector = embedding if embedding is not None else self._embedding_engine.embed(content)
@@ -217,6 +220,8 @@ class MemoryCrudMixin:
         # Defense-in-depth validation
         self._validate_content(content)
         tags = self._validate_tags(tags)
+        if self.settings.redact_secrets:
+            content = redact_secrets(content)
 
         hash_val = memory_key(project_id, content)
         with self.transaction() as conn:
@@ -256,7 +261,7 @@ class MemoryCrudMixin:
                 return repeat
 
             self._validate_vector_space(conn)
-            extracted_at = datetime.now().isoformat() if source == MemorySource.MINED else None
+            extracted_at = utc_now().isoformat() if source == MemorySource.MINED else None
             cursor = conn.execute(
                 """
                 INSERT INTO memories (
@@ -333,7 +338,9 @@ class MemoryCrudMixin:
         # Recency component with exponential decay
         recency_boost = 0.0
         if last_accessed_at:
-            days_since_access = (datetime.now() - last_accessed_at).total_seconds() / 86400
+            days_since_access = max(
+                0.0, (utc_now() - ensure_utc(last_accessed_at)).total_seconds() / 86400
+            )
             # Exponential decay: 1.0 at time 0, 0.5 at half-life, approaches 0
             recency_boost = 2 ** (-days_since_access / halflife_days) * recency_weight
 
@@ -503,6 +510,84 @@ class MemoryCrudMixin:
             ).fetchall()
             return self._rows_to_memories(rows, conn)
 
+    def update_memory(
+        self,
+        memory_id: int,
+        content: str | None = None,
+        tags: list[str] | None = None,
+        category: str | None = None,
+        memory_type: MemoryType | None = None,
+    ) -> Memory | None:
+        """Update an existing memory in place while preserving metadata and graph edges.
+
+        Returns the updated Memory, or None if memory_id does not exist.
+        Raises ValidationError if new content or tags fail validation.
+        """
+        existing = self.get_memory(memory_id)
+        if existing is None:
+            return None
+
+        new_content = content
+        new_embedding = None
+        new_hash = None
+        if new_content is not None:
+            self._validate_content(new_content)
+            if self.settings.redact_secrets:
+                new_content = redact_secrets(new_content)
+            new_hash = memory_key(existing.project_id, new_content)
+            new_embedding = self._embedding_engine.embed(new_content)
+
+        validated_tags = self._validate_tags(tags) if tags is not None else None
+
+        with self.transaction() as conn:
+            if new_hash is not None:
+                conflict = conn.execute(
+                    "SELECT id FROM memories "
+                    "WHERE (content_hash = ? OR content_hash GLOB ?) AND id != ?",
+                    (new_hash, new_hash + ":*", memory_id),
+                ).fetchone()
+                if conflict is not None:
+                    raise ValidationError(f"Content duplicates existing memory #{conflict['id']}")
+
+            updates: list[str] = []
+            params: list = []
+
+            if new_content is not None:
+                updates.extend(["content = ?", "content_hash = ?"])
+                params.extend([new_content, new_hash])
+            if category is not None:
+                updates.append("category = ?")
+                params.append(category)
+            if memory_type is not None:
+                updates.append("memory_type = ?")
+                params.append(memory_type.value)
+
+            if updates:
+                updates.append("last_accessed_at = CURRENT_TIMESTAMP")
+                params.append(memory_id)
+                conn.execute(
+                    f"UPDATE memories SET {', '.join(updates)} WHERE id = ?",
+                    params,
+                )
+
+            if new_embedding is not None:
+                self._validate_vector_space(conn)
+                conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (memory_id,))
+                conn.execute(
+                    "INSERT INTO memory_vectors (rowid, embedding) VALUES (?, ?)",
+                    (memory_id, new_embedding.tobytes()),
+                )
+
+            if validated_tags is not None:
+                conn.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+                if validated_tags:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+                        [(memory_id, tag) for tag in validated_tags],
+                    )
+
+        return self.get_memory(memory_id)
+
     def delete_memory(self, memory_id: int) -> bool:
         """Delete a memory."""
         # Capture content summary for audit before deletion
@@ -537,10 +622,12 @@ class MemoryCrudMixin:
                 (memory_id,),
             )
 
-    def list_scope(self, project_id: str | None, memory_type: MemoryType | None) -> Scope:
+    def list_scope(
+        self, project_id: str | None, memory_type: MemoryType | None, *, automatic: bool = False
+    ) -> Scope:
         scope = (
             Scope.project(project_id, self.settings.project_include_global)
-            if project_id
+            if project_id or automatic
             else Scope()
         )
         return Scope(scope.owners, (memory_type,) if memory_type else ())
@@ -551,18 +638,15 @@ class MemoryCrudMixin:
         limit: int = 20,
         offset: int = 0,
         project_id: str | None = None,
+        tag: str | None = None,
+        category: str | None = None,
+        *,
+        automatic: bool = False,
     ) -> list[Memory]:
-        """List memories with optional type and project filter and pagination.
-
-        Args:
-            memory_type: Filter by memory type
-            limit: Max memories to return
-            offset: Skip first N memories
-            project_id: Filter by project (includes global memories with NULL project_id)
-        """
+        """List memories with optional type, project, tag, and category filters."""
         with self._connection() as conn:
-            scope = self.list_scope(project_id, memory_type)
-            predicate, params = scope.sql()
+            scope = self.list_scope(project_id, memory_type, automatic=automatic)
+            predicate, params = scope.sql(tag, category)
             rows = conn.execute(
                 f"SELECT m.* FROM memories m WHERE {predicate} "
                 "ORDER BY created_at DESC, m.id DESC LIMIT ? OFFSET ?",
@@ -570,6 +654,59 @@ class MemoryCrudMixin:
             ).fetchall()
 
             return self._rows_to_memories(rows, conn)
+
+    def count_memories(
+        self,
+        memory_type: MemoryType | None = None,
+        project_id: str | None = None,
+        tag: str | None = None,
+        category: str | None = None,
+    ) -> int:
+        """Use the same selection as the list query."""
+        predicate, params = self.list_scope(project_id, memory_type).sql(tag, category)
+        with self._connection() as conn:
+            return conn.execute(
+                f"SELECT COUNT(*) FROM memories m WHERE {predicate}", params
+            ).fetchone()[0]
+
+    def get_memory_history(self, days: int = 30) -> list[dict]:
+        """Get daily memory creation counts for time-series charts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    date(created_at) as day,
+                    COUNT(*) as count,
+                    SUM(CASE WHEN is_hot = 1 THEN 1 ELSE 0 END) as hot_count
+                FROM memories
+                WHERE created_at >= date('now', ?)
+                GROUP BY date(created_at)
+                ORDER BY day
+                """,
+                (f"-{days} days",),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_distinct_projects(self) -> list[str]:
+        """Get sorted distinct project IDs and session paths."""
+        with self._connection() as conn:
+            memory_projects = conn.execute(
+                """
+                SELECT DISTINCT project_id
+                FROM memories
+                WHERE project_id IS NOT NULL AND project_id != ''
+                """
+            ).fetchall()
+            session_projects = conn.execute(
+                """
+                SELECT DISTINCT project_path
+                FROM sessions
+                WHERE project_path IS NOT NULL AND project_path != ''
+                """
+            ).fetchall()
+        projects = {row["project_id"] for row in memory_projects}
+        projects.update(row["project_path"] for row in session_projects)
+        return sorted(projects)
 
     def get_stats(self) -> dict:
         """Get memory statistics."""

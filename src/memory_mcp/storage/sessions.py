@@ -113,6 +113,57 @@ class SessionsMixin:
             row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
             return self._row_to_session(row) if row else None
 
+    def list_sessions_summary(self, limit: int = 50) -> list[dict]:
+        """List recent sessions with memory and hot-memory counts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    s.id as session_id,
+                    s.project_path,
+                    s.topic,
+                    s.started_at as created_at,
+                    s.last_activity_at as ended_at,
+                    COUNT(m.id) as memory_count,
+                    SUM(CASE WHEN m.is_hot = 1 THEN 1 ELSE 0 END) as hot_count
+                FROM sessions s
+                LEFT JOIN memories m ON m.session_id = s.id
+                GROUP BY s.id
+                ORDER BY s.started_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_session_summary(self, session_id: str) -> dict | None:
+        """Get dashboard summary dict for a single session."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT id as session_id, project_path, topic,
+                       started_at as created_at, last_activity_at as ended_at
+                FROM sessions
+                WHERE id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_session_memory_rows(self, session_id: str) -> list[dict]:
+        """Get raw memory dicts for a session ordered newest first."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.*
+                FROM memories m
+                WHERE m.session_id = ?
+                ORDER BY m.created_at DESC
+                """,
+                (session_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def get_session_memories(
         self,
         session_id: str,

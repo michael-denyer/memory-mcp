@@ -25,7 +25,7 @@ from memory_mcp.server.app import (
 )
 
 # Re-export key tools for backwards compatibility with tests
-from memory_mcp.server.tools.cold_storage import recall, remember
+from memory_mcp.server.tools.cold_storage import recall, remember, update_memory
 
 log = get_logger("server")
 
@@ -49,4 +49,5 @@ __all__ = [
     "promoted_memories_resource",
     "recall",
     "remember",
+    "update_memory",
 ]

@@ -4,14 +4,21 @@ This module contains all enums and dataclasses used throughout the memory system
 These are separated from storage.py for cleaner imports and better organization.
 """
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
+
+
+def content_hash(content: str) -> str:
+    """Generate SHA256 hash of content for O(1) exact lookup."""
+    return hashlib.sha256(content.encode()).hexdigest()
+
 
 # ========== Enums ==========
 
 
-class MemoryType(str, Enum):
+class MemoryType(StrEnum):
     """Types of memories."""
 
     PROJECT = "project"  # Project-specific facts
@@ -21,14 +28,14 @@ class MemoryType(str, Enum):
     EPISODIC = "episodic"  # Session-bound context (short-term)
 
 
-class MemorySource(str, Enum):
+class MemorySource(StrEnum):
     """How memory was created."""
 
     MANUAL = "manual"  # Explicitly stored by user
     MINED = "mined"  # Extracted from output logs
 
 
-class PromotionSource(str, Enum):
+class PromotionSource(StrEnum):
     """How a memory was promoted to hot cache."""
 
     MINED_APPROVED = "mined_approved"  # Historical promotion provenance
@@ -38,7 +45,7 @@ class PromotionSource(str, Enum):
     SESSION_END = "session_end"  # Promoted during session consolidation
 
 
-class RecallMode(str, Enum):
+class RecallMode(StrEnum):
     """Recall mode presets with different threshold/weight configurations."""
 
     PRECISION = "precision"  # High threshold, few results, prioritize similarity
@@ -46,7 +53,7 @@ class RecallMode(str, Enum):
     EXPLORATORY = "exploratory"  # Low threshold, more results, diverse factors
 
 
-class TrustReason(str, Enum):
+class TrustReason(StrEnum):
     """Reasons for trust adjustments with default boost/penalty values."""
 
     # Strengthening reasons (positive)
@@ -64,7 +71,7 @@ class TrustReason(str, Enum):
     CONTRADICTION_RESOLVED = "contradiction_resolved"
 
 
-class RelationType(str, Enum):
+class RelationType(StrEnum):
     """Types of relationships between memories."""
 
     RELATES_TO = "relates_to"  # General association
@@ -76,7 +83,7 @@ class RelationType(str, Enum):
     MENTIONS = "mentions"  # Source content mentions an entity (weaker than elaborates)
 
 
-class AuditOperation(str, Enum):
+class AuditOperation(StrEnum):
     """Destructive operations tracked in audit log."""
 
     DELETE_MEMORY = "delete_memory"

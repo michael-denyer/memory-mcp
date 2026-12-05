@@ -126,14 +126,12 @@ def parse_markdown_with_context(
             current_section = heading_match.group(2).strip()
             continue
 
-        # Check for list item start (process previous block, start new)
-        if list_pattern.match(line):
-            # Flush previous non-list content
-            if current_block and not list_pattern.match(current_block[0]):
-                block_text = "\n".join(current_block).strip()
-                if block_text:
-                    _process_block(block_text, list_pattern, add_chunk)
-                current_block = []
+        # Check for list item start (flush previous non-list content)
+        if list_pattern.match(line) and current_block and not list_pattern.match(current_block[0]):
+            block_text = "\n".join(current_block).strip()
+            if block_text:
+                _process_block(block_text, list_pattern, add_chunk)
+            current_block = []
 
         # Check for paragraph break (double newline effect via empty line)
         if not line.strip() and current_block:

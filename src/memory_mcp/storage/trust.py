@@ -219,7 +219,7 @@ class TrustMixin:
             category = row["category"]
 
             # Import helper functions for promotion decisions
-            from memory_mcp.categories import (
+            from memory_mcp.categorization import (
                 get_promotion_salience_threshold,
                 should_auto_pin,
                 should_promote_category,
