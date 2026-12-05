@@ -1307,3 +1307,158 @@ class TestPR1RetrievalAndFeedbackFixes:
             assert stor.run_periodic_hook_maintenance(min_interval_seconds=3600) is False
         finally:
             stor.close()
+
+
+class TestPR2MCPErgonomicsAndSafety:
+    """Behavioral tests for update_memory, redaction, path guard, metrics, and thread safety."""
+
+    def test_update_memory_preserves_metadata_and_graph_edges(self, storage):
+        m1, _ = storage.store_memory("Service runs on port 8000", MemoryType.PROJECT, tags=["ops"])
+        m2, _ = storage.store_memory("Health endpoint is /healthz", MemoryType.PROJECT)
+        storage.update_access(m1)
+        storage.promote_to_hot(m1, pin=True)
+        storage.link_memories(m1, m2, RelationType.RELATES_TO)
+
+        updated = storage.update_memory(
+            m1,
+            content="Service runs on port 8050",
+            tags=["ops", "network"],
+            category="config",
+        )
+        assert updated is not None
+        assert updated.content == "Service runs on port 8050"
+        assert set(updated.tags) == {"ops", "network"}
+        assert updated.category == "config"
+        assert updated.access_count == 1
+        assert updated.is_hot is True
+        assert updated.is_pinned is True
+        assert [m.id for m, _ in storage.get_related(m1)] == [m2]
+
+    def test_secret_redaction_on_store_and_opt_out(self, tmp_path):
+        secret_text = "Use api_key=supersecretvalue12345 for staging"
+        url_with_at = "Run server at http://localhost:8000 and install @types/node"
+        db_cred = "Connect to postgres://admin:s3cr3tpass@db.internal:5432/app"
+        stor = Storage(Settings(db_path=tmp_path / "redact.db"))
+        try:
+            mid, _ = stor.store_memory(secret_text, MemoryType.PROJECT)
+            stored = stor.get_memory(mid)
+            assert "supersecretvalue12345" not in stored.content
+            assert "[REDACTED]" in stored.content
+
+            mid_url, _ = stor.store_memory(url_with_at, MemoryType.PROJECT)
+            assert stor.get_memory(mid_url).content == url_with_at
+
+            mid_db, _ = stor.store_memory(db_cred, MemoryType.PROJECT)
+            db_stored = stor.get_memory(mid_db).content
+            assert "s3cr3tpass" not in db_stored
+            assert "postgres://admin:[REDACTED]@db.internal:5432/app" in db_stored
+        finally:
+            stor.close()
+
+        stor_off = Storage(Settings(db_path=tmp_path / "noredact.db", redact_secrets=False))
+        try:
+            mid2, _ = stor_off.store_memory(secret_text, MemoryType.PROJECT)
+            assert "supersecretvalue12345" in stor_off.get_memory(mid2).content
+        finally:
+            stor_off.close()
+
+    def test_update_memory_rejects_duplicate_content_cleanly(self, tmp_path, monkeypatch):
+        from memory_mcp import server
+        from memory_mcp.server.tools import cold_storage
+        from memory_mcp.storage import ValidationError
+
+        settings = Settings(db_path=tmp_path / "upd_dup.db", semantic_dedup_enabled=False)
+        stor = Storage(settings)
+        monkeypatch.setattr(server.app, "storage", stor)
+        monkeypatch.setattr(server.app, "settings", settings)
+        monkeypatch.setattr(cold_storage, "storage", stor)
+        monkeypatch.setattr(cold_storage, "settings", settings)
+        try:
+            m1, _ = stor.store_memory("fact alpha unique", MemoryType.PROJECT)
+            m2, _ = stor.store_memory("fact beta unique", MemoryType.PROJECT)
+            with pytest.raises(ValidationError):
+                stor.update_memory(m2, content="fact alpha unique")
+
+            resp = cold_storage.update_memory(m2, content="fact alpha unique")
+            assert resp["success"] is False
+            assert f"#{m1}" in resp["error"]
+        finally:
+            stor.close()
+
+    def test_bootstrap_project_rejects_path_traversal_and_defaults_no_promote(
+        self, tmp_path, monkeypatch
+    ):
+        from memory_mcp import server
+        from memory_mcp.server.tools import seeding
+
+        project_dir = tmp_path / "repo"
+        project_dir.mkdir()
+        (project_dir / "README.md").write_text("# Demo\n\nUses FastAPI for HTTP handlers.\n")
+        outside = tmp_path / "outside.txt"
+        outside.write_text("TOP SECRET OUTSIDE REPO")
+
+        settings = Settings(db_path=tmp_path / "boot.db")
+        stor = Storage(settings)
+        monkeypatch.setattr(server.app, "storage", stor)
+        monkeypatch.setattr(seeding, "storage", stor)
+
+        try:
+            rejected = seeding.bootstrap_project(
+                root_path=str(project_dir),
+                file_patterns=["../outside.txt"],
+            )
+            assert rejected.success is False
+            assert any("rejected" in e.lower() for e in rejected.errors)
+
+            ok = seeding.bootstrap_project(root_path=str(project_dir))
+            assert ok.success is True
+            assert ok.memories_created >= 1
+            assert ok.hot_cache_promoted == 0
+        finally:
+            stor.close()
+
+    def test_list_memories_filters_by_tag_and_category(self, storage):
+        m1, _ = storage.store_memory(
+            "Use Ruff for linting", MemoryType.PROJECT, tags=["lint"], category="convention"
+        )
+        storage.store_memory(
+            "Use pytest for testing", MemoryType.PROJECT, tags=["test"], category="decision"
+        )
+        by_tag = storage.list_memories(tag="lint")
+        assert [m.id for m in by_tag] == [m1]
+        by_cat = storage.list_memories(category="convention")
+        assert [m.id for m in by_cat] == [m1]
+
+    def test_hot_cache_metrics_atomic_across_storage_instances(self, tmp_path):
+        """Two Storage handles on the same DB must not overwrite each other's metrics."""
+        db = tmp_path / "shared.db"
+        s1 = Storage(Settings(db_path=db))
+        s2 = Storage(Settings(db_path=db))
+        try:
+            s1.record_hot_cache_hit()
+            s2.record_hot_cache_hit()
+            s1.record_hot_cache_miss()
+            s2.record_hot_cache_hit()
+
+            metrics = s1.get_hot_cache_metrics()
+            assert metrics.hits == 3
+            assert metrics.misses == 1
+        finally:
+            s1.close()
+            s2.close()
+
+    def test_hybrid_classify_without_provider_falls_back_cleanly(self):
+        import numpy as np
+
+        import memory_mcp.ml_classification as ml_mod
+
+        prev = ml_mod._classifier
+        ml_mod._classifier = None
+        try:
+            vec = np.zeros(384, dtype=np.float32)
+            result = ml_mod.hybrid_classify_category(
+                "TODO: add rate limiting", embedding=vec, provider=None
+            )
+            assert result == "todo"
+        finally:
+            ml_mod._classifier = prev
