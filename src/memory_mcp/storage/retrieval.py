@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from memory_mcp.embeddings import content_hash
 from memory_mcp.logging import get_logger
-from memory_mcp.models import Memory
-from memory_mcp.scope import Scope
+from memory_mcp.models import Memory, content_hash
+from memory_mcp.scope import ALL_PROJECTS, Scope
+from memory_mcp.scoring import utc_now
 from memory_mcp.storage.feedback import credit, expose
 
 if TYPE_CHECKING:
@@ -96,7 +96,7 @@ class RetrievalMixin:
         Returns:
             Number of events deleted
         """
-        cutoff = (datetime.now() - timedelta(days=days)).isoformat()
+        cutoff = (utc_now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
         with self.transaction() as conn:
             cursor = conn.execute(
@@ -108,8 +108,12 @@ class RetrievalMixin:
                 log.info("Cleaned up {} old retrieval events (>{} days)", deleted, days)
             return deleted
 
-    def get_recent_recalls(self, limit: int = 5, *, scope: Scope = Scope()) -> list[Memory]:
+    def get_recent_recalls(
+        self, limit: int = 5, project_id: str | None = None, *, scope: Scope = ALL_PROJECTS
+    ) -> list[Memory]:
         """Return recently used memories within the requested visibility."""
+        if project_id:
+            scope = self.cache_scope(project_id)
         predicate, params = scope.sql()
         with self._connection() as conn:
             rows = conn.execute(

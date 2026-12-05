@@ -7,21 +7,47 @@ import hashlib
 import json
 import sys
 import uuid
+from collections import deque
 from pathlib import Path
 
 import click
-from rich.console import Console
-from rich.table import Table
 
 from memory_mcp.config import Settings, find_bootstrap_files, get_settings
-from memory_mcp.helpers import format_hot_cache_for_injection
+from memory_mcp.formatting import format_hot_cache_for_injection
 from memory_mcp.logging import get_logger
 from memory_mcp.project import get_current_project_id
 from memory_mcp.storage import MemorySource, MemoryType, Storage
-from memory_mcp.text_parsing import parse_content_into_chunks
 
-console = Console()
+
+class _LazyConsole:
+    """Defer importing rich until a command prints formatted output."""
+
+    def __init__(self) -> None:
+        self._console = None
+
+    def __getattr__(self, name: str):
+        if self._console is None:
+            from rich.console import Console
+
+            self._console = Console()
+        return getattr(self._console, name)
+
+
+def Table(*args, **kwargs):  # noqa: N802
+    """Lazy factory for rich.table.Table."""
+    from rich.table import Table as RichTable
+
+    return RichTable(*args, **kwargs)
+
+
+console = _LazyConsole()
 log = get_logger("cli")
+
+
+def _tail_lines(path: Path, max_lines: int = 200) -> list[str]:
+    """Read the last max_lines lines from a UTF-8 file without spawning a subprocess."""
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        return [line.rstrip("\r\n") for line in deque(handle, maxlen=max_lines)]
 
 
 @click.group()
@@ -98,9 +124,12 @@ def _print_hot_cache(force: bool, bind_session: bool) -> None:
         text = format_hot_cache_for_injection(memories, settings.hot_cache_display_max_chars)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
-        if stamp_path is not None and stamp_path.exists():
-            if stamp_path.read_text(encoding="utf-8").strip() == digest:
-                return
+        if (
+            stamp_path is not None
+            and stamp_path.exists()
+            and stamp_path.read_text(encoding="utf-8").strip() == digest
+        ):
+            return
 
         click.echo(text)
 
@@ -165,10 +194,6 @@ def log_response(ctx: click.Context) -> None:
     - transcript_path: Direct path to the transcript file
     - session_id + project_path: To derive the transcript location
     """
-    import subprocess
-
-    settings = get_settings()
-
     # Read hook input from stdin
     hook_input = sys.stdin.read().strip()
     if not hook_input:
@@ -208,24 +233,18 @@ def log_response(ctx: click.Context) -> None:
 
     # Read last 200 lines of transcript (JSONL format)
     try:
-        result = subprocess.run(
-            ["tail", "-200", transcript_path],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        transcript_tail = result.stdout
-    except Exception:
+        tail_lines = _tail_lines(Path(transcript_path), max_lines=200)
+    except OSError:
         return
 
-    if not transcript_tail:
+    if not tail_lines:
         return
 
     # Extract last assistant message
     last_response = None
     last_user_msg = None
 
-    for line in reversed(transcript_tail.strip().split("\n")):
+    for line in reversed(tail_lines):
         try:
             entry = json.loads(line)
             msg = entry.get("message", {})
@@ -255,6 +274,7 @@ def log_response(ctx: click.Context) -> None:
     if len(content) < 20:
         return
 
+    settings = get_settings()
     storage = Storage(settings)
     try:
         try:
@@ -273,9 +293,8 @@ def log_response(ctx: click.Context) -> None:
 
         try:
             # The Stop hook is the only unattended caller of maintenance;
-            # otherwise demotion waits for someone to invoke an MCP tool.
-            storage.demote_stale_hot_memories()
-            storage.improve_hot_cache_from_injections(dry_run=False)
+            # throttle so it runs at most once per hour instead of every turn.
+            storage.run_periodic_hook_maintenance()
         except Exception as e:  # maintenance must never fail the Stop hook
             click.echo(f"hot cache maintenance failed: {e}", err=True)
     finally:
@@ -384,10 +403,12 @@ def seed(ctx: click.Context, file: str, memory_type: str, promote: bool) -> None
         content = path.read_text(encoding="utf-8")
     except OSError as e:
         click.echo(f"Read error: {e}", err=True)
-        raise SystemExit(1)
+        raise SystemExit(1) from e
 
     mem_type = MemoryType(memory_type)
     settings = get_settings()
+    from memory_mcp.text_parsing import parse_content_into_chunks
+
     chunks = parse_content_into_chunks(content)
     created, skipped, errors = 0, 0, []
 
@@ -520,10 +541,7 @@ def bootstrap(
     root = Path(root_path).expanduser().resolve()
 
     # Determine files to process
-    if files:
-        file_paths = [root / f for f in files]
-    else:
-        file_paths = find_bootstrap_files(root)
+    file_paths = [root / f for f in files] if files else find_bootstrap_files(root)
 
     # Handle empty repo case
     if not file_paths:
@@ -649,7 +667,7 @@ def db_rebuild_vectors(ctx: click.Context, batch_size: int, clear_only: bool) ->
             click.echo(json.dumps({"success": False, "error": str(e)}))
         else:
             console.print(f"[red]Error: {e}[/red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from e
     finally:
         storage.close()
 
@@ -760,9 +778,8 @@ def consolidate(
     mem_type = MemoryType(memory_type) if memory_type else None
     settings = get_settings()
 
-    if threshold is not None:
-        if not 0 <= threshold <= 1:
-            raise click.BadParameter("threshold must be between 0 and 1")
+    if threshold is not None and not 0 <= threshold <= 1:
+        raise click.BadParameter("threshold must be between 0 and 1")
 
     storage = Storage(settings)
     try:
@@ -779,7 +796,7 @@ def consolidate(
 
 
 @cli.command("dashboard")
-@click.option("--host", default="127.0.0.1", help="Host to bind to")
+@click.option("--host", default="127.0.0.1", help="Loopback IP address or localhost")
 @click.option("--port", default=8765, type=int, help="Port to bind to")
 @click.option("--reload", is_flag=True, help="Enable auto-reload for development")
 def dashboard(host: str, port: int, reload: bool) -> None:
@@ -804,7 +821,10 @@ def dashboard(host: str, port: int, reload: bool) -> None:
     console.print(f"  URL: [cyan]http://{host}:{port}[/cyan]")
     console.print("  Press Ctrl+C to stop\n")
 
-    run_dashboard(host=host, port=port, reload=reload)
+    try:
+        run_dashboard(host=host, port=port, reload=reload)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @cli.command("status")
@@ -981,14 +1001,14 @@ def import_beads(
                     timeout=30,
                 )
                 content = proc.stdout
-            except FileNotFoundError:
+            except FileNotFoundError as e:
                 click.echo(
                     "Error: bd command not found. Install beads or pipe JSONL to stdin.", err=True
                 )
-                raise SystemExit(1)
-            except subprocess.TimeoutExpired:
+                raise SystemExit(1) from e
+            except subprocess.TimeoutExpired as e:
                 click.echo("Error: bd export timed out", err=True)
-                raise SystemExit(1)
+                raise SystemExit(1) from e
         else:
             content = sys.stdin.read()
 
@@ -1182,7 +1202,7 @@ def recategorize(
             click.echo(json.dumps({"success": False, "error": str(e)}))
         else:
             console.print(f"[red]Error: {e}[/red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from e
     finally:
         storage.close()
 

@@ -1,6 +1,6 @@
 """Session tools: end_session."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -20,7 +20,7 @@ def end_session(
         Field(description="Promote top episodic memories to long-term storage (default: true)"),
     ] = True,
     promote_type: Annotated[
-        str | None,
+        Literal["project", "pattern", "reference", "conversation"] | None,
         Field(
             description=(
                 "Memory type for promoted memories: 'project' or 'pattern' (default: project)"
