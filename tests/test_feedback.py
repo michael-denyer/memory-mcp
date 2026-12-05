@@ -91,7 +91,7 @@ def test_failed_delivery_rolls_back_all_counters(temp_settings, monkeypatch):
     def fail(*args):
         raise RuntimeError("promotion failed")
 
-    monkeypatch.setattr(s, "check_auto_promote", fail)
+    monkeypatch.setattr("memory_mcp.storage.search.check_auto_promote", fail)
     with pytest.raises(RuntimeError):
         s.recall("use widget")
     m = s.get_memory(1)

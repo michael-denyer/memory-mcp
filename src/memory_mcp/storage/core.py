@@ -1,4 +1,4 @@
-"""Core Storage class combining all mixins."""
+"""Database lifecycle and transaction ownership."""
 
 from __future__ import annotations
 
@@ -9,38 +9,21 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import sqlite_vec
-
 from memory_mcp.config import Settings, ensure_data_dir, get_settings
 from memory_mcp.logging import get_logger
 from memory_mcp.migrations import (
     SCHEMA,
     SCHEMA_VERSION,
     EmbeddingDimensionError,
-    SchemaVersionError,
     check_schema_version,
     get_vector_schema,
     run_migrations,
 )
 
-# Import all mixins
-from memory_mcp.storage.audit import AuditMixin
-from memory_mcp.storage.bootstrap import BootstrapMixin
-from memory_mcp.storage.consolidation import ConsolidationMixin
-from memory_mcp.storage.hot_cache import HotCacheMixin
-from memory_mcp.storage.injection_tracking import InjectionTrackingMixin
-from memory_mcp.storage.maintenance import MaintenanceMixin
-from memory_mcp.storage.memory_crud import MemoryCrudMixin, ValidationError
-from memory_mcp.storage.predictions import PredictionsMixin
-from memory_mcp.storage.relationships import RelationshipsMixin
-from memory_mcp.storage.retrieval import RetrievalMixin
-from memory_mcp.storage.search import SearchMixin
-from memory_mcp.storage.sessions import SessionsMixin
-from memory_mcp.storage.trust import TrustMixin
-
 if TYPE_CHECKING:
     from memory_mcp.embeddings import EmbeddingEngine as EmbeddingEngineType
     from memory_mcp.embeddings import EmbeddingProvider
+    from memory_mcp.ml_classification import EmbeddingClassifier
 
 # Resolved lazily on first embedding call; kept at module scope so tests can patch it.
 EmbeddingEngine: type[EmbeddingEngineType] | None = None
@@ -48,38 +31,8 @@ EmbeddingEngine: type[EmbeddingEngineType] | None = None
 log = get_logger("storage")
 
 
-class Storage(
-    AuditMixin,
-    TrustMixin,
-    MaintenanceMixin,
-    RetrievalMixin,
-    RelationshipsMixin,
-    SessionsMixin,
-    HotCacheMixin,
-    ConsolidationMixin,
-    MemoryCrudMixin,
-    SearchMixin,
-    PredictionsMixin,
-    BootstrapMixin,
-    InjectionTrackingMixin,
-):
-    """SQLite storage manager with thread-safe connection handling.
-
-    Combines functionality from all mixins:
-    - AuditMixin: Audit logging for destructive operations
-    - TrustMixin: Trust score management and history
-    - MaintenanceMixin: Database maintenance operations
-    - RetrievalMixin: RAG-inspired retrieval tracking
-    - RelationshipsMixin: Knowledge graph relationships
-    - SessionsMixin: Session management and episodic memory
-    - HotCacheMixin: Hot cache operations
-    - ConsolidationMixin: Memory consolidation
-    - MemoryCrudMixin: Memory CRUD operations
-    - SearchMixin: Vector search and recall
-    - PredictionsMixin: Predictive cache warming
-    - BootstrapMixin: Bootstrap from files
-    - InjectionTrackingMixin: Track hot cache injections
-    """
+class Database:
+    """Own the connection, transaction boundary and lazy inference dependencies."""
 
     def __init__(
         self, settings: Settings | None = None, *, provider: EmbeddingProvider | None = None
@@ -88,6 +41,7 @@ class Storage(
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()  # Reentrant lock for nested calls
         self._embedding_engine_instance = provider
+        self._classifier_instance: EmbeddingClassifier | None = None
         log.info("Storage initialized with db_path={}", self.settings.db_path)
 
     @property
@@ -112,6 +66,8 @@ class Storage(
         return self.settings.db_path
 
     def _open(self, *, repair: bool = False) -> sqlite3.Connection:
+        import sqlite_vec
+
         ensure_data_dir(self.settings)
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
         try:
@@ -221,11 +177,34 @@ class Storage(
             ).fetchone()
             return result[0] if result else 0
 
+    def _set_embedding_model_info(
+        self, conn: sqlite3.Connection, model: str, dimension: int
+    ) -> None:
+        """Store embedding model info using existing connection.
 
-# Re-export for backwards compatibility
-__all__ = [
-    "Storage",
-    "ValidationError",
-    "SchemaVersionError",
-    "EmbeddingDimensionError",
-]
+        Internal method that accepts an existing connection to avoid
+        nested transactions when called from within another transaction.
+        """
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO metadata (key, value)
+            VALUES ('embedding_model', ?)
+            """,
+            (model,),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO metadata (key, value)
+            VALUES ('embedding_dim', ?)
+            """,
+            (str(dimension),),
+        )
+
+    @property
+    def _classifier(self) -> EmbeddingClassifier:
+        with self._lock:
+            if self._classifier_instance is None:
+                from memory_mcp.ml_classification import get_classifier
+
+                self._classifier_instance = get_classifier(self._embedding_engine)
+            return self._classifier_instance
