@@ -180,25 +180,11 @@ class SessionsMixin:
         """
         with self._connection() as conn:
             rows = conn.execute(
-                """
-                SELECT m.*, GROUP_CONCAT(t.tag, ',') as tags_str
-                FROM memories m
-                LEFT JOIN memory_tags t ON m.id = t.memory_id
-                WHERE m.session_id = ?
-                GROUP BY m.id
-                ORDER BY m.created_at DESC
-                LIMIT ?
-                """,
+                """SELECT * FROM memories WHERE session_id=?
+                   ORDER BY created_at DESC,id DESC LIMIT ?""",
                 (session_id, limit),
             ).fetchall()
-
-            memories = []
-            for row in rows:
-                tags_str = row["tags_str"]
-                tags = tags_str.split(",") if tags_str else []
-                memories.append(self._row_to_memory(row, conn, tags=tags))
-
-            return memories
+            return self._rows_to_memories(rows, conn)
 
     def get_cross_session_patterns(self, min_sessions: int = 2) -> list[dict]:
         """Find memories injected across multiple sessions.
@@ -309,7 +295,7 @@ class SessionsMixin:
             return {"success": False, "error": f"Session not found: {session_id}"}
 
         # Get and rank episodic memories by salience
-        session_memories = self.get_session_memories(session_id)
+        session_memories = self.get_session_memories(session_id, limit=-1)
         episodic_memories = [m for m in session_memories if m.memory_type == MemoryType.EPISODIC]
 
         for memory in episodic_memories:

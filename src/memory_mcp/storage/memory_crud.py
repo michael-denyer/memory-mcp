@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 from datetime import datetime
+from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
 from memory_mcp.logging import get_logger
@@ -123,6 +124,62 @@ class MemoryCrudMixin:
         )
         return Admission(row[0], False)
 
+    @cached_property
+    def _classifier(self):
+        from memory_mcp.ml_classification import get_classifier
+
+        return get_classifier(self._embedding_engine)
+
+    def classify_category(self, content: str, embedding: np.ndarray | None = None) -> str | None:
+        from memory_mcp.categorization import infer_category
+
+        if self.settings.ml_classification_enabled:
+            vector = embedding if embedding is not None else self._embedding_engine.embed(content)
+            category = self._classifier.classify(vector, self.settings.ml_classification_threshold)
+            if category is not None:
+                return category
+        return infer_category(content)
+
+    def recategorize(self, recategorize_all: bool, dry_run: bool) -> dict:
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT id, content, content_hash, category FROM memories
+                   WHERE ? OR category IS NULL""",
+                (recategorize_all,),
+            ).fetchall()
+        changes = []
+        for row in rows:
+            new = self.classify_category(row["content"])
+            if new != row["category"]:
+                changes.append((row, new))
+        if changes and not dry_run:
+            with self.transaction() as conn:
+                for row, new in changes:
+                    updated = conn.execute(
+                        """UPDATE memories SET category=?
+                           WHERE id=? AND content_hash=? AND category IS ?""",
+                        (new, row["id"], row["content_hash"], row["category"]),
+                    )
+                    if not updated.rowcount:
+                        raise RuntimeError("Memory changed during recategorization. Retry.")
+        return {
+            "filter": "all" if recategorize_all else "uncategorized",
+            "total_checked": len(rows),
+            "unchanged": len(rows) - len(changes),
+            "updated": 0 if dry_run else len(changes),
+            "would_update": len(changes) if dry_run else 0,
+            "dry_run": dry_run,
+            "changes": [
+                {
+                    "id": row["id"],
+                    "old": row["category"],
+                    "new": new,
+                    "preview": row["content"][:60].replace("\n", " "),
+                }
+                for row, new in changes[:20]
+            ],
+        }
+
     def store_memory(
         self,
         content: str,
@@ -181,7 +238,7 @@ class MemoryCrudMixin:
         # Compute importance score at admission time (MemGPT-inspired)
         importance_score = 0.5  # Default
         if self.settings.importance_scoring_enabled:
-            from memory_mcp.helpers import compute_importance_score
+            from memory_mcp.scoring import compute_importance_score
 
             importance_score = compute_importance_score(
                 content,
@@ -194,26 +251,8 @@ class MemoryCrudMixin:
         # The embedding provider has caching, so this won't duplicate work
         embedding = self._embedding_engine.embed(content)
 
-        # Auto-infer category if not provided
         if category is None:
-            if self.settings.ml_classification_enabled:
-                # Hybrid ML + regex: uses embedding similarity to category prototypes
-                from memory_mcp.ml_classification import hybrid_classify_category
-
-                category = hybrid_classify_category(
-                    content,
-                    embedding=embedding,
-                    provider=self._embedding_engine,
-                    ml_threshold=self.settings.ml_classification_threshold,
-                )
-            else:
-                # Pure regex-based classification
-                from memory_mcp.helpers import infer_category
-
-                category = infer_category(content)
-
-            if category:
-                log.debug("Auto-inferred category '{}' from content", category)
+            category = self.classify_category(content, embedding)
 
         with self.transaction() as conn:
             # Another writer may have admitted the same fact during inference.
@@ -320,7 +359,7 @@ class MemoryCrudMixin:
         metric (Engram-inspired). Used for smarter hot cache promotion than
         simple access count threshold.
         """
-        from memory_mcp.helpers import compute_salience_score
+        from memory_mcp.scoring import compute_salience_score
 
         return compute_salience_score(
             importance_score=importance_score,
@@ -335,9 +374,22 @@ class MemoryCrudMixin:
             max_access_count=self.settings.promoted_max_items,
         )
 
-    def _get_row_value(self, row: sqlite3.Row, column: str, default=None):
-        """Get column value from row, returning default if column doesn't exist."""
-        return row[column] if column in set(row.keys()) else default
+    @staticmethod
+    def _tags(conn: sqlite3.Connection, ids: list[int]) -> dict[int, list[str]]:
+        tags: dict[int, list[str]] = {mid: [] for mid in ids}
+        if ids:
+            rows = conn.execute(
+                """SELECT memory_id,tag FROM memory_tags
+                   WHERE memory_id IN (SELECT value FROM json_each(?)) ORDER BY tag""",
+                (json.dumps(ids),),
+            )
+            for mid, tag in rows:
+                tags[mid].append(tag)
+        return tags
+
+    def _rows_to_memories(self, rows: list[sqlite3.Row], conn: sqlite3.Connection) -> list[Memory]:
+        tags = self._tags(conn, [r["id"] for r in rows])
+        return [self._row_to_memory(r, conn, tags=tags[r["id"]]) for r in rows]
 
     def _row_to_memory(
         self,
@@ -359,27 +411,27 @@ class MemoryCrudMixin:
         last_accessed_dt = datetime.fromisoformat(last_accessed) if last_accessed else None
 
         # Parse optional columns (may not exist before migrations)
-        promo_source_str = self._get_row_value(row, "promotion_source")
+        promo_source_str = row["promotion_source"]
         promotion_source = PromotionSource(promo_source_str) if promo_source_str else None
 
-        is_pinned = bool(self._get_row_value(row, "is_pinned", False))
-        trust_score_val = self._get_row_value(row, "trust_score", 1.0)
+        is_pinned = bool(row["is_pinned"])
+        trust_score_val = row["trust_score"]
         trust_score = trust_score_val if trust_score_val is not None else 1.0
-        importance_score_val = self._get_row_value(row, "importance_score", 0.5)
+        importance_score_val = row["importance_score"]
         importance_score = importance_score_val if importance_score_val is not None else 0.5
-        source_log_id = self._get_row_value(row, "source_log_id")
-        extracted_at_str = self._get_row_value(row, "extracted_at")
+        source_log_id = row["source_log_id"]
+        extracted_at_str = row["extracted_at"]
         extracted_at = datetime.fromisoformat(extracted_at_str) if extracted_at_str else None
-        session_id = self._get_row_value(row, "session_id")
-        project_id = self._get_row_value(row, "project_id")
-        category = self._get_row_value(row, "category")
+        session_id = row["session_id"]
+        project_id = row["project_id"]
+        category = row["category"]
 
         # Helpfulness tracking (v16+)
-        retrieved_count = self._get_row_value(row, "retrieved_count", 0) or 0
-        used_count = self._get_row_value(row, "used_count", 0) or 0
-        last_used_at_str = self._get_row_value(row, "last_used_at")
+        retrieved_count = row["retrieved_count"] or 0
+        used_count = row["used_count"] or 0
+        last_used_at_str = row["last_used_at"]
         last_used_at = datetime.fromisoformat(last_used_at_str) if last_used_at_str else None
-        utility_score_val = self._get_row_value(row, "utility_score", 0.25)
+        utility_score_val = row["utility_score"]
         utility_score = utility_score_val if utility_score_val is not None else 0.25
 
         hot_score = self._compute_hot_score(row["access_count"], last_accessed_dt)
@@ -412,6 +464,13 @@ class MemoryCrudMixin:
             last_used_at=last_used_at,
             utility_score=utility_score,
             similarity=similarity,
+            trust_score_decayed=self._compute_trust_decay(
+                trust_score,
+                datetime.fromisoformat(row["created_at"]),
+                last_accessed_dt,
+                MemoryType(row["memory_type"]),
+                row["access_count"],
+            ),
             hot_score=hot_score,
             salience_score=salience_score,
         )
@@ -449,7 +508,7 @@ class MemoryCrudMixin:
                 "SELECT * FROM memories WHERE source_log_id = ? ORDER BY id",
                 (source_log_id,),
             ).fetchall()
-            return [self._row_to_memory(row, conn) for row in rows]
+            return self._rows_to_memories(rows, conn)
 
     def update_memory(
         self,
@@ -594,7 +653,7 @@ class MemoryCrudMixin:
                 (*params, limit, offset),
             ).fetchall()
 
-            return [self._row_to_memory(row, conn) for row in rows]
+            return self._rows_to_memories(rows, conn)
 
     def count_memories(
         self,

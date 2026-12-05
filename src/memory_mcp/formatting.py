@@ -214,47 +214,17 @@ def _get_category_prefix(memory: Memory) -> str:
 
 
 def _compute_decayed_trust(memory: Memory) -> float:
-    """Compute time-decayed trust for a memory with usage-aware adjustment.
+    if memory.trust_score_decayed is not None:
+        return memory.trust_score_decayed
+    from memory_mcp.config import get_settings
+    from memory_mcp.scoring import decayed_trust, trust_halflife
 
-    Uses exponential decay based on staleness to penalize memories
-    that haven't been accessed recently. Frequently-used memories
-    decay slower, reflecting their proven reliability.
-
-    Args:
-        memory: Memory to compute decayed trust for
-
-    Returns:
-        Decayed trust score (0.0 to 1.0)
-    """
-    import math
-
-    # Type-specific decay half-lives (days)
-    # Mirrors settings defaults but simplified for helper context
-    type_halflife_days = {
-        "project": 90,
-        "pattern": 60,
-        "reference": 180,
-        "conversation": 14,
-        "episodic": 7,
-    }
-    default_halflife = 90
-
-    halflife = type_halflife_days.get(memory.memory_type, default_halflife)
-    reference_time = memory.last_accessed_at if memory.last_accessed_at else memory.created_at
-    days_since_activity = max(0.0, (utc_now() - ensure_utc(reference_time)).total_seconds() / 86400)
-
-    # Base exponential decay
-    base_decay = 2 ** (-days_since_activity / halflife)
-
-    # Usage multiplier: frequently-used memories decay slower
-    # Multiplier ranges from 1.0 (unused) to 1.5 (heavily used)
-    access_count = memory.access_count or 0
-    usage_factor = min(1.5, 1.0 + 0.1 * math.log(max(1, access_count + 1)))
-
-    # Apply usage factor only if there's actual decay happening
-    adjusted_decay = base_decay * usage_factor if base_decay < 1.0 else base_decay
-
-    return (memory.trust_score or 1.0) * min(1.0, adjusted_decay)
+    return decayed_trust(
+        memory.trust_score,
+        memory.last_accessed_at or memory.created_at,
+        memory.access_count,
+        trust_halflife(get_settings(), memory.memory_type),
+    )
 
 
 def _get_confidence_label(memory: Memory) -> str:

@@ -1136,89 +1136,28 @@ def recategorize(
     use_json = ctx.obj["json"]
     settings = get_settings()
 
-    # Import classification function
-    from memory_mcp.helpers import infer_category
-
-    def classify_category(content: str) -> str | None:
-        """Classify content using ML if enabled, else regex."""
-        if settings.ml_classification_enabled:
-            from memory_mcp.ml_classification import hybrid_classify_category
-
-            return hybrid_classify_category(content)
-        return infer_category(content)
-
     storage = Storage(settings)
     try:
-        # Determine which memories to process
-        if recategorize_all:
-            where_clause = "1=1"
-            filter_desc = "all"
-        else:
-            where_clause = "category IS NULL"
-            filter_desc = "uncategorized"
-
-        with storage._connection() as conn:
-            rows = conn.execute(
-                f"SELECT id, content, category FROM memories WHERE {where_clause}"
-            ).fetchall()
-
-        updates = []
-        unchanged = 0
-        for row in rows:
-            memory_id = row["id"]
-            content = row["content"]
-            old_category = row["category"]
-            new_category = classify_category(content)
-
-            if new_category != old_category:
-                updates.append(
-                    {
-                        "id": memory_id,
-                        "old": old_category,
-                        "new": new_category,
-                        "preview": content[:60].replace("\n", " "),
-                    }
-                )
-            else:
-                unchanged += 1
-
-        if not dry_run and updates:
-            with storage.transaction() as conn:
-                for update in updates:
-                    conn.execute(
-                        "UPDATE memories SET category = ? WHERE id = ?",
-                        (update["new"], update["id"]),
-                    )
-
-        result = {
-            "filter": filter_desc,
-            "total_checked": len(rows),
-            "updated": len(updates) if not dry_run else 0,
-            "would_update": len(updates) if dry_run else 0,
-            "unchanged": unchanged,
-            "dry_run": dry_run,
-            "changes": updates[:20],  # Limit to first 20 for display
-        }
-
+        result = storage.recategorize(recategorize_all, dry_run)
         if use_json:
             click.echo(json.dumps({"success": True, **result}))
         else:
             action = "Would update" if dry_run else "Updated"
             count = result["would_update"] if dry_run else result["updated"]
 
-            console.print(f"[bold]Recategorize Results ({filter_desc} memories)[/bold]")
+            console.print(f"[bold]Recategorize Results ({result['filter']} memories)[/bold]")
             console.print(f"  Total checked: [cyan]{result['total_checked']}[/cyan]")
             console.print(f"  {action}: [green]{count}[/green]")
             console.print(f"  Unchanged: [dim]{result['unchanged']}[/dim]")
 
-            if updates:
+            if result["changes"]:
                 console.print("\n[bold]Changes:[/bold]")
                 table = Table(show_header=True)
                 table.add_column("ID", style="cyan", width=6)
                 table.add_column("Old", style="dim", width=12)
                 table.add_column("New", style="green", width=12)
                 table.add_column("Preview", width=50)
-                for u in updates[:20]:
+                for u in result["changes"]:
                     table.add_row(
                         str(u["id"]),
                         u["old"] or "(none)",
@@ -1226,8 +1165,8 @@ def recategorize(
                         u["preview"],
                     )
                 console.print(table)
-                if len(updates) > 20:
-                    console.print(f"  [dim]...and {len(updates) - 20} more[/dim]")
+                if count > 20:
+                    console.print(f"  [dim]...and {count - 20} more[/dim]")
 
             if dry_run:
                 console.print(

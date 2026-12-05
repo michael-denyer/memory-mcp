@@ -1451,13 +1451,5 @@ class TestPR2MCPErgonomicsAndSafety:
 
         import memory_mcp.ml_classification as ml_mod
 
-        prev = ml_mod._classifier
-        ml_mod._classifier = None
-        try:
-            vec = np.zeros(384, dtype=np.float32)
-            result = ml_mod.hybrid_classify_category(
-                "TODO: add rate limiting", embedding=vec, provider=None
-            )
-            assert result == "todo"
-        finally:
-            ml_mod._classifier = prev
+        vec = np.zeros(384, dtype=np.float32)
+        assert ml_mod.hybrid_classify_category("TODO: add rate limiting", embedding=vec) == "todo"

@@ -225,7 +225,7 @@ class CachedEmbeddingProvider(BaseEmbeddingProvider):
         self._provider = provider
         self._cache_size = cache_size
         self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     @property
     def dimension(self) -> int:
@@ -235,63 +235,32 @@ class CachedEmbeddingProvider(BaseEmbeddingProvider):
     def name(self) -> str:
         return f"cached:{self._provider.name}"
 
-    def _cache_key(self, text: str) -> str:
-        """Generate cache key from text."""
-        return hashlib.md5(text.encode()).hexdigest()
-
-    def _put_unlocked(self, key: str, embedding: np.ndarray) -> None:
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            self._cache[key] = embedding
-            return
-        while len(self._cache) >= self._cache_size and self._cache:
+    def _remember(self, key: str, vector: np.ndarray) -> np.ndarray:
+        self._cache[key] = vector
+        self._cache.move_to_end(key)
+        if len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
-        if self._cache_size > 0:
-            self._cache[key] = embedding
+        return vector
 
     def embed(self, text: str) -> np.ndarray:
-        """Generate embedding with O(1) thread-safe LRU caching."""
-        key = self._cache_key(text)
-
+        key = content_hash(text)
         with self._lock:
-            cached = self._cache.get(key)
-            if cached is not None:
+            if key in self._cache:
                 self._cache.move_to_end(key)
-                return cached
-
-        embedding = self._provider.embed(text)
-        with self._lock:
-            self._put_unlocked(key, embedding)
-        return embedding
+                return self._cache[key]
+            return self._remember(key, self._provider.embed(text))
 
     def embed_batch(self, texts: list[str]) -> list[np.ndarray]:
-        """Generate embeddings with caching for batch."""
-        results: list[np.ndarray | None] = []
-        uncached_texts: list[str] = []
-        uncached_indices: list[int] = []
-
+        keys = [content_hash(text) for text in texts]
         with self._lock:
-            for i, text in enumerate(texts):
-                key = self._cache_key(text)
-                cached = self._cache.get(key)
-                if cached is not None:
-                    self._cache.move_to_end(key)
-                    results.append(cached)
-                else:
-                    results.append(None)
-                    uncached_texts.append(text)
-                    uncached_indices.append(i)
-
-        if uncached_texts:
-            new_embeddings = self._provider.embed_batch(uncached_texts)
-            with self._lock:
-                for idx, text, embedding in zip(
-                    uncached_indices, uncached_texts, new_embeddings, strict=True
-                ):
-                    self._put_unlocked(self._cache_key(text), embedding)
-                    results[idx] = embedding
-
-        return [e for e in results if e is not None]
+            results = {key: self._cache[key] for key in keys if key in self._cache}
+            missing = {
+                key: text for key, text in zip(keys, texts, strict=True) if key not in results
+            }
+            if missing:
+                vectors = self._provider.embed_batch(list(missing.values()))
+                results.update(zip(missing, vectors, strict=True))
+            return [self._remember(key, results[key]) for key in keys]
 
     def cache_stats(self) -> dict:
         """Return cache statistics."""
@@ -345,6 +314,10 @@ class EmbeddingEngine:
         provider = create_provider(self.settings)
         self._provider = CachedEmbeddingProvider(provider, cache_size=1000)
         log.info("EmbeddingEngine initialized with provider: {}", self._provider.name)
+
+    @property
+    def name(self) -> str:
+        return self._provider.name
 
     @property
     def dimension(self) -> int:

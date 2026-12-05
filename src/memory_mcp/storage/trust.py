@@ -173,17 +173,9 @@ class TrustMixin:
 
     def _get_trust_decay_halflife(self, memory_type: MemoryType | None) -> float:
         """Get trust decay half-life for a specific memory type."""
-        if memory_type is None:
-            return self.settings.trust_decay_halflife_days
+        from memory_mcp.scoring import trust_halflife
 
-        type_halflife_days = {
-            MemoryType.PROJECT: self.settings.trust_decay_project_days,
-            MemoryType.PATTERN: self.settings.trust_decay_pattern_days,
-            MemoryType.REFERENCE: self.settings.trust_decay_reference_days,
-            MemoryType.CONVERSATION: self.settings.trust_decay_conversation_days,
-            MemoryType.EPISODIC: self.settings.trust_decay_episodic_days,
-        }
-        return type_halflife_days.get(memory_type, self.settings.trust_decay_halflife_days)
+        return trust_halflife(self.settings, memory_type)
 
     def check_auto_promote(self, memory_id: int) -> bool:
         """Check if memory should be auto-promoted and do so if eligible.
@@ -227,12 +219,12 @@ class TrustMixin:
             category = row["category"]
 
             # Import helper functions for promotion decisions
-            from memory_mcp.helpers import (
-                get_bayesian_helpfulness,
+            from memory_mcp.categorization import (
                 get_promotion_salience_threshold,
                 should_auto_pin,
                 should_promote_category,
             )
+            from memory_mcp.scoring import get_bayesian_helpfulness
 
             # Category gate: block low-value categories (command, snippet)
             if not should_promote_category(category):
@@ -244,8 +236,10 @@ class TrustMixin:
                 record_promotion_rejection("category_ineligible", memory_id)
                 return False
 
-            trust_score = row["trust_score"] or 1.0
-            importance_score = row["importance_score"] or 0.5
+            trust_score = row["trust_score"] if row["trust_score"] is not None else 1.0
+            importance_score = (
+                row["importance_score"] if row["importance_score"] is not None else 0.5
+            )
             last_accessed_dt = (
                 datetime.fromisoformat(row["last_accessed_at"]) if row["last_accessed_at"] else None
             )

@@ -312,16 +312,10 @@ def api_search(
     mem_type = _parse_memory_type(type_filter)
 
     if query.strip():
-        mem_types = [mem_type] if mem_type else None
-        results = s.recall(
-            query,
-            limit=limit,
-            memory_types=mem_types,
-            project_id=project_filter,
-            read_only=True,
+        # Semantic search
+        memories, total = s.search_page(
+            query, s.list_scope(project_filter, mem_type), limit, offset
         )
-        memories = results.memories
-        total = len(memories)
     else:
         memories = s.list_memories(
             limit=limit, offset=offset, memory_type=mem_type, project_id=project_filter

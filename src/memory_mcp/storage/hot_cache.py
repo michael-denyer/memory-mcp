@@ -69,7 +69,6 @@ class HotCacheMixin:
                 is enabled, returns only memories for this project (+ global if
                 project_include_global is enabled).
         """
-        from memory_mcp.models import MemoryType
 
         memories = []
         with self._connection() as conn:
@@ -79,8 +78,7 @@ class HotCacheMixin:
                 f"SELECT m.* FROM memories m WHERE is_hot=1 AND {predicate}", params
             ).fetchall()
 
-            for row in rows:
-                memories.append(self._row_to_memory(row, conn))
+            memories = self._rows_to_memories(rows, conn)
 
         # Sort by: session recency, decayed trust, real usage ratio
         # Uses decayed trust to penalize stale items even with high raw trust
@@ -88,16 +86,8 @@ class HotCacheMixin:
             last_used_ts = m.last_used_at.timestamp() if m.last_used_at else 0
 
             # Compute decayed trust (penalizes staleness, rewards usage)
-            memory_type = MemoryType(m.memory_type) if m.memory_type else None
-            decayed_trust = self._compute_trust_decay(
-                m.trust_score or 1.0,
-                m.created_at,
-                m.last_accessed_at,
-                memory_type,
-                m.access_count or 0,
-            )
+            decayed_trust = m.trust_score_decayed
 
-            # Real usage ratio: distinguish actual usage from auto-marking
             accessed = m.access_count or 1
             real_usage_ratio = (m.used_count or 0) / accessed
 
@@ -321,7 +311,7 @@ class HotCacheMixin:
         if not self.settings.auto_demote:
             return []
 
-        from memory_mcp.helpers import get_demotion_multiplier
+        from memory_mcp.categorization import get_demotion_multiplier
 
         demoted_ids = []
         base_demotion_days = self.settings.demotion_days

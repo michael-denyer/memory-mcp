@@ -40,6 +40,7 @@ from memory_mcp.storage.trust import TrustMixin
 
 if TYPE_CHECKING:
     from memory_mcp.embeddings import EmbeddingEngine as EmbeddingEngineType
+    from memory_mcp.embeddings import EmbeddingProvider
 
 # Resolved lazily on first embedding call; kept at module scope so tests can patch it.
 EmbeddingEngine: type[EmbeddingEngineType] | None = None
@@ -80,28 +81,31 @@ class Storage(
     - InjectionTrackingMixin: Track hot cache injections
     """
 
-    def __init__(self, settings: Settings | None = None):
+    def __init__(
+        self, settings: Settings | None = None, *, provider: EmbeddingProvider | None = None
+    ):
         self.settings = settings or get_settings()
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()  # Reentrant lock for nested calls
-        self._embedding_engine_instance: EmbeddingEngineType | None = None
+        self._embedding_engine_instance = provider
         log.info("Storage initialized with db_path={}", self.settings.db_path)
 
     @property
-    def _embedding_engine(self) -> EmbeddingEngineType:
+    def _embedding_engine(self) -> EmbeddingProvider:
         """Settings-aware embedding engine, built on first use.
 
         Deferred so that SQL-only callers such as the hot-cache hook never pay
         the model or numpy import cost.
         """
-        if self._embedding_engine_instance is None:
-            engine_cls = EmbeddingEngine
-            if engine_cls is None:
-                from memory_mcp.embeddings import EmbeddingEngine as _EmbeddingEngine
+        with self._lock:
+            if self._embedding_engine_instance is None:
+                engine_cls = EmbeddingEngine
+                if engine_cls is None:
+                    from memory_mcp.embeddings import EmbeddingEngine as _EmbeddingEngine
 
-                engine_cls = _EmbeddingEngine
-            self._embedding_engine_instance = engine_cls(self.settings)
-        return self._embedding_engine_instance
+                    engine_cls = _EmbeddingEngine
+                self._embedding_engine_instance = engine_cls(self.settings)
+            return self._embedding_engine_instance
 
     @property
     def db_path(self) -> Path:
