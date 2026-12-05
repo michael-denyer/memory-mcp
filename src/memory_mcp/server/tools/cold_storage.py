@@ -17,16 +17,15 @@ from memory_mcp.responses import (
     relation_to_response,
     success_response,
 )
+from memory_mcp.scope import Scope
 from memory_mcp.server.app import (
     build_ranking_factors,
     format_memories_for_llm,
     get_auto_project_id,
     get_current_session_id,
     get_promotion_suggestions,
+    get_storage,
     log,
-    mcp,
-    settings,
-    storage,
 )
 from memory_mcp.storage import MemorySource, MemoryType, RecallMode, ValidationError
 
@@ -76,7 +75,6 @@ def build_recall_response(
     )
 
 
-@mcp.tool
 def remember(
     content: Annotated[str, Field(description="The content to remember")],
     memory_type: Annotated[
@@ -104,6 +102,8 @@ def remember(
     ] = None,
 ) -> dict:
     """Store a new memory. Returns the memory ID."""
+    storage = get_storage()
+    settings = storage.settings
     log.debug(
         "remember() called: type={} category={} tags={} session={}",
         memory_type,
@@ -140,7 +140,7 @@ def remember(
         session_id,
         type(session_id).__name__,
     )
-    effective_session_id = session_id or get_current_session_id()
+    effective_session_id = get_current_session_id(session_id)
     log.debug("remember() effective_session_id={}", effective_session_id)
 
     memory_id, is_new = storage.store_memory(
@@ -169,7 +169,6 @@ def remember(
         )
 
 
-@mcp.tool
 def update_memory(
     memory_id: Annotated[int, Field(description="ID of the memory to update")],
     content: Annotated[
@@ -182,6 +181,8 @@ def update_memory(
     memory_type: Annotated[MemoryTypeLiteral | None, Field(description="New memory type")] = None,
 ) -> dict:
     """Update a memory in place while preserving access counts, trust, hot status, and links."""
+    storage = get_storage()
+    settings = storage.settings
     if content is None and tags is None and category is None and memory_type is None:
         return error_response("Provide at least one field to update")
 
@@ -222,7 +223,6 @@ def update_memory(
     )
 
 
-@mcp.tool
 def recall(
     query: Annotated[str, Field(description="Search query for semantic similarity")],
     mode: Annotated[
@@ -246,6 +246,9 @@ def recall(
         bool,
         Field(description="Include related memories from knowledge graph for top results"),
     ] = False,
+    session_id: Annotated[
+        str | None, Field(description="Client session ID from SessionStart")
+    ] = None,
     expand_relations: Annotated[
         bool | None,
         Field(
@@ -266,6 +269,8 @@ def recall(
     Returns memories with confidence level and hallucination-prevention guidance.
     """
     # Parse mode
+    storage = get_storage()
+    settings = storage.settings
     recall_mode = parse_recall_mode(mode)
     if mode is not None and recall_mode is None:
         valid = [m.value for m in RecallMode]
@@ -302,9 +307,16 @@ def recall(
     # Get current project for project-aware recall (if enabled)
     project_id = get_auto_project_id() if settings.project_filter_recall else None
 
+    scope = (
+        Scope.project(project_id, settings.project_include_global)
+        if settings.project_filter_recall and settings.project_awareness_enabled
+        else Scope()
+    )
+    scope = Scope(scope.owners, tuple(memory_types or ()))
+
     log.info(
-        "recall() called: query='{}' mode={} limit={} threshold={} project={}",
-        query[:50],
+        "recall() called: query_length={} mode={} limit={} threshold={} project={}",
+        len(query),
         mode,
         limit,
         threshold,
@@ -321,6 +333,9 @@ def recall(
         mode=recall_mode,
         memory_types=memory_types,
         expand_relations=expand_relations,
+        include_related=include_related,
+        scope=scope,
+        session_id=get_current_session_id(session_id),
         project_id=project_id,
     )
     elapsed_ms = (time.perf_counter() - start_time) * 1000
@@ -337,62 +352,32 @@ def recall(
         gated_count=result.gated_count,
         hot_hit=hot_hit,
         threshold=effective_threshold,
-        query_preview=query,
         mode=effective_mode,
         elapsed_ms=elapsed_ms,
     )
 
-    # Record retrieval events for quality tracking (RAG-inspired)
-    if result.memories:
-        memory_ids = [m.id for m in result.memories]
-        similarities = [m.similarity or 0.0 for m in result.memories]
-        storage.record_retrieval_event(query, memory_ids, similarities)
-
-        # Log injection for feedback loop analysis
-        session_id = get_current_session_id()
-        storage.log_injections_batch(
-            memory_ids=memory_ids,
-            resource="recall",
-            session_id=session_id,
-            project_id=project_id,
-        )
-
-        # Auto-mark as used if enabled (assumes recalled = used)
-        if settings.retrieval_auto_mark_used:
-            for memory_id in memory_ids:
-                storage.mark_retrieval_used(memory_id, feedback="auto")
-
-    # Fetch related memories if requested (for top 3 results)
-    related_list: list[RelatedMemoryResponse] | None = None
-    if include_related and result.memories:
-        related_list = []
-        seen_ids: set[int] = {m.id for m in result.memories}  # Avoid duplicates
-        for memory in result.memories[:3]:  # Only top 3 to limit response size
-            related = storage.get_related(memory.id)
-            for rel_memory, relation in related:
-                if rel_memory.id not in seen_ids:
-                    seen_ids.add(rel_memory.id)
-                    related_list.append(
-                        RelatedMemoryResponse(
-                            memory=memory_to_response(rel_memory),
-                            relationship=relation_to_response(relation),
-                        )
-                    )
+    related_list = None
+    if result.related is not None:
+        related_list = [
+            RelatedMemoryResponse(
+                memory=memory_to_response(memory), relationship=relation_to_response(edge)
+            )
+            for memory, edge in result.related
+        ]
 
     return build_recall_response(result, related_memories=related_list)
 
 
-@mcp.tool
 def forget(
     memory_id: Annotated[int, Field(description="ID of memory to delete")],
 ) -> dict:
     """Delete a memory permanently."""
+    storage = get_storage()
     if storage.delete_memory(memory_id):
         return success_response(f"Deleted memory #{memory_id}")
     return error_response(f"Memory #{memory_id} not found")
 
 
-@mcp.tool
 def list_memories(
     limit: Annotated[int, Field(description="Maximum results")] = 20,
     offset: Annotated[int, Field(description="Skip first N results")] = 0,
@@ -404,6 +389,8 @@ def list_memories(
     ] = False,
 ) -> list[MemoryResponse] | dict:
     """List stored memories with pagination and optional filters."""
+    storage = get_storage()
+    settings = storage.settings
     if offset < 0:
         return error_response("offset must be >= 0")
     if limit < 1:
@@ -425,14 +412,17 @@ def list_memories(
         offset=offset,
         memory_type=mem_type,
         project_id=project_id,
+        automatic=not include_all_projects
+        and settings.project_filter_recall
+        and settings.project_awareness_enabled,
         tag=tag,
         category=category,
     )
     return [memory_to_response(m) for m in memories]
 
 
-@mcp.tool
 def memory_stats() -> StatsResponse:
     """Get memory statistics."""
+    storage = get_storage()
     stats = storage.get_stats()
     return StatsResponse(**stats)

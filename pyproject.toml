@@ -65,12 +65,6 @@ select = ["E", "F", "I", "N", "W", "B", "UP", "SIM", "DTZ"]
 ignore_missing_imports = true
 no_strict_optional = true
 
-# Disable attribute checking for mixin classes - mypy can't understand
-# that mixins will be combined with Storage class at runtime
-[[tool.mypy.overrides]]
-module = "memory_mcp.storage.*"
-disable_error_code = ["attr-defined", "misc"]
-
 [dependency-groups]
 dev = [
     "pytest>=9.0.2",

@@ -12,7 +12,6 @@ from memory_mcp.logging import get_logger
 log = get_logger("migrations")
 
 # Current schema version - increment when making breaking changes
-SCHEMA_VERSION = 19
 
 SCHEMA = """
 -- Schema version tracking
@@ -474,34 +473,86 @@ def migrate_v15_to_v16(conn: sqlite3.Connection) -> None:
 # ========== Migration Runner ==========
 
 
+def migrate_memory_identity(conn: sqlite3.Connection) -> None:
+    """Re-key legacy rows, preserving every ID even for preexisting duplicates."""
+    from memory_mcp.project import _normalize_git_url
+    from memory_mcp.scope import memory_key
+
+    owners = conn.execute("""
+        SELECT project_id FROM memories UNION SELECT project_id FROM injection_log
+        UNION SELECT id FROM projects
+    """).fetchall()
+    for (old,) in owners:
+        if not old or ("@" not in old.split("/")[0] and "?" not in old and "#" not in old):
+            continue
+        clean = _normalize_git_url("https://" + old)
+        if not clean or clean == old:
+            continue
+        conn.execute("UPDATE memories SET project_id=? WHERE project_id=?", (clean, old))
+        conn.execute("UPDATE injection_log SET project_id=? WHERE project_id=?", (clean, old))
+        conn.execute("UPDATE OR IGNORE projects SET id=? WHERE id=?", (clean, old))
+        conn.execute("DELETE FROM projects WHERE id=?", (old,))
+
+    # Release all old unique keys before assigning any replacement.
+    conn.execute("UPDATE memories SET content_hash=NULL WHERE content_hash IS NOT NULL")
+    seen: set[str] = set()
+    for mid, owner, content in conn.execute(
+        "SELECT id, project_id, content FROM memories ORDER BY id"
+    ):
+        key = memory_key(owner, content)
+        if key in seen:
+            log.warning("Preserving duplicate memory ID {} during re-keying", mid)
+            key = f"{key}:{mid}"
+        seen.add(key)
+        conn.execute("UPDATE memories SET content_hash=? WHERE id=?", (key, mid))
+
+
+def migrate_feedback(conn: sqlite3.Connection) -> None:
+    add_column_if_missing(conn, "memories", "exposure_count", "INTEGER DEFAULT 0")
+    add_column_if_missing(conn, "injection_log", "batch_id", "TEXT")
+    add_column_if_missing(conn, "injection_log", "credit", "TEXT")
+    add_column_if_missing(
+        conn,
+        "injection_log",
+        "event_id",
+        "INTEGER REFERENCES retrieval_events(id) ON DELETE SET NULL",
+    )
+    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS injection_batch
+                    ON injection_log(batch_id,memory_id)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS injection_session
+                    ON injection_log(session_id,memory_id,id)""")
+    # Historical attribution is ambiguous. Preserve counts and bound the denominator.
+    conn.execute("""UPDATE memories SET exposure_count=max(used_count, retrieved_count),
+                    utility_score=(used_count+1.0)/(max(used_count,retrieved_count)+4)
+                    WHERE exposure_count=0""")
+
+
+# Retired mining/working-set migrations (8, 13, 17–19) need no new tables.
+# Preserve existing history. The trust initialization at version 3 needs settings.
+MIGRATIONS = {
+    2: migrate_v1_to_v2,
+    4: migrate_v3_to_v4,
+    5: migrate_v4_to_v5,
+    6: migrate_v5_to_v6,
+    7: migrate_v6_to_v7,
+    9: migrate_v8_to_v9,
+    10: migrate_v9_to_v10,
+    11: migrate_v10_to_v11,
+    12: migrate_v11_to_v12,
+    14: migrate_v13_to_v14,
+    15: migrate_v14_to_v15,
+    16: migrate_v15_to_v16,
+    20: migrate_memory_identity,
+    21: migrate_feedback,
+}
+SCHEMA_VERSION = max(MIGRATIONS)
+
+
 def run_migrations(conn: sqlite3.Connection, from_version: int, settings: Settings) -> None:
-    """Run schema migrations from from_version to SCHEMA_VERSION."""
-    if from_version < 2:
-        migrate_v1_to_v2(conn)
-    if from_version < 3:
-        migrate_v2_to_v3(conn, settings)
-    if from_version < 4:
-        migrate_v3_to_v4(conn)
-    if from_version < 5:
-        migrate_v4_to_v5(conn)
-    if from_version < 6:
-        migrate_v5_to_v6(conn)
-    if from_version < 7:
-        migrate_v6_to_v7(conn)
-    if from_version < 9:
-        migrate_v8_to_v9(conn)
-    if from_version < 10:
-        migrate_v9_to_v10(conn)
-    if from_version < 11:
-        migrate_v10_to_v11(conn)
-    if from_version < 12:
-        migrate_v11_to_v12(conn)
-    if from_version < 14:
-        migrate_v13_to_v14(conn)
-    if from_version < 15:
-        migrate_v14_to_v15(conn)
-    if from_version < 16:
-        migrate_v15_to_v16(conn)
+    migrations = {**MIGRATIONS, 3: lambda db: migrate_v2_to_v3(db, settings)}
+    for version in sorted(migrations):
+        if version > from_version:
+            migrations[version](conn)
 
 
 def check_schema_version(conn: sqlite3.Connection) -> None:

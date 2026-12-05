@@ -8,8 +8,15 @@ from memory_mcp.config import Settings
 from memory_mcp.storage import MemoryType, Storage
 
 
+def bind_runtime(monkeypatch, storage):
+    from memory_mcp.server import app
+
+    state = app.Runtime(storage)
+    monkeypatch.setattr(app, "runtime", lambda: state)
+
+
 @pytest.fixture
-def storage(tmp_path):
+def storage(tmp_path, monkeypatch):
     """Create a storage instance with temp database.
 
     Semantic dedup is disabled to keep test content independent.
@@ -20,6 +27,7 @@ def storage(tmp_path):
         semantic_dedup_enabled=False,
     )
     stor = Storage(settings)
+    bind_runtime(monkeypatch, stor)
     yield stor
     stor.close()
 
@@ -32,7 +40,7 @@ class TestPromotionSuggestions:
 
     def test_no_suggestions_when_all_hot(self, storage):
         """No suggestions when all recalled memories are already hot."""
-        from memory_mcp.server import get_promotion_suggestions
+        from memory_mcp.server.app import get_promotion_suggestions
 
         # Create and promote memories
         id1, _ = storage.store_memory("Hot memory 1", MemoryType.PROJECT)
@@ -44,7 +52,7 @@ class TestPromotionSuggestions:
 
     def test_no_suggestions_when_low_access(self, storage):
         """No suggestions when access count is below threshold."""
-        from memory_mcp.server import get_promotion_suggestions
+        from memory_mcp.server.app import get_promotion_suggestions
 
         # Create memory with low access count
         id1, _ = storage.store_memory("Cold memory", MemoryType.PROJECT)
@@ -55,7 +63,7 @@ class TestPromotionSuggestions:
 
     def test_suggests_high_access_cold_memory(self, storage):
         """Suggests promoting cold memories with high access count."""
-        from memory_mcp.server import get_promotion_suggestions
+        from memory_mcp.server.app import get_promotion_suggestions
 
         # Create memory and access it multiple times
         id1, _ = storage.store_memory("Frequently accessed", MemoryType.PROJECT)
@@ -71,7 +79,7 @@ class TestPromotionSuggestions:
 
     def test_max_suggestions_limit(self, storage):
         """Respects max_suggestions limit."""
-        from memory_mcp.server import get_promotion_suggestions
+        from memory_mcp.server.app import get_promotion_suggestions
 
         # Create multiple high-access memories
         memories = []
@@ -203,12 +211,8 @@ class TestAutoBootstrap:
         test_storage = Storage(settings)
 
         # Monkeypatch the server.app's storage, settings, and cwd
-        monkeypatch.setattr(server.app, "storage", test_storage)
-        monkeypatch.setattr(server.app, "settings", settings)
+        bind_runtime(monkeypatch, test_storage)
         monkeypatch.chdir(tmp_path)
-
-        # Clear the bootstrap tracking set
-        server.app._auto_bootstrap_attempted.clear()
 
         # Trigger auto-bootstrap
         result = server.app._try_auto_bootstrap()
@@ -234,12 +238,8 @@ class TestAutoBootstrap:
         test_storage = Storage(settings)
 
         # Monkeypatch the server.app's storage, settings, and cwd (empty directory)
-        monkeypatch.setattr(server.app, "storage", test_storage)
-        monkeypatch.setattr(server.app, "settings", settings)
+        bind_runtime(monkeypatch, test_storage)
         monkeypatch.chdir(tmp_path)
-
-        # Clear the bootstrap tracking set
-        server.app._auto_bootstrap_attempted.clear()
 
         # Trigger auto-bootstrap
         result = server.app._try_auto_bootstrap()
@@ -266,12 +266,8 @@ class TestAutoBootstrap:
         test_storage = Storage(settings)
 
         # Monkeypatch the server's storage, settings, and cwd
-        monkeypatch.setattr(server.app, "storage", test_storage)
-        monkeypatch.setattr(server.app, "settings", settings)
+        bind_runtime(monkeypatch, test_storage)
         monkeypatch.chdir(tmp_path)
-
-        # Clear the bootstrap tracking set
-        server.app._auto_bootstrap_attempted.clear()
 
         # First call should bootstrap
         result1 = server.app._try_auto_bootstrap()
@@ -301,14 +297,10 @@ class TestAutoBootstrap:
         test_storage = Storage(settings)
 
         # Monkeypatch the server's storage, settings, and cwd
-        monkeypatch.setattr(server.app, "storage", test_storage)
-        monkeypatch.setattr(server.app, "settings", settings)
+        bind_runtime(monkeypatch, test_storage)
         monkeypatch.chdir(tmp_path)
 
-        # Clear the bootstrap tracking set
-        server.app._auto_bootstrap_attempted.clear()
-
-        content = server.promoted_memories_resource()
+        content = server.app.promoted_memories_resource()
 
         # Should have bootstrapped and returned content
         assert "[MEMORY:" in content
@@ -335,12 +327,8 @@ class TestAutoBootstrap:
         test_storage = Storage(settings)
 
         # Monkeypatch the server.app's storage, settings, and cwd
-        monkeypatch.setattr(server.app, "storage", test_storage)
-        monkeypatch.setattr(server.app, "settings", settings)
+        bind_runtime(monkeypatch, test_storage)
         monkeypatch.chdir(tmp_path)
-
-        # Clear the bootstrap tracking set
-        server.app._auto_bootstrap_attempted.clear()
 
         # Trigger auto-bootstrap - should return False since disabled
         result = server.app._try_auto_bootstrap()
@@ -534,9 +522,7 @@ class TestEmptyContentValidation:
     def test_remember_empty_content_returns_error(self, storage, monkeypatch):
         """remember with empty content returns error, not exception."""
         # Import the module-level function (not the FastMCP-wrapped tool)
-        import memory_mcp.server as server_module
-
-        monkeypatch.setattr(server_module, "storage", storage)
+        from memory_mcp.server.tools import cold_storage as server_module
 
         # Get the actual function from the tool wrapper
         remember_fn = server_module.remember
@@ -546,9 +532,7 @@ class TestEmptyContentValidation:
 
     def test_remember_whitespace_content_returns_error(self, storage, monkeypatch):
         """remember with whitespace-only content returns error."""
-        import memory_mcp.server as server_module
-
-        monkeypatch.setattr(server_module, "storage", storage)
+        from memory_mcp.server.tools import cold_storage as server_module
 
         remember_fn = server_module.remember
         result = remember_fn(content="   \n\t  ")
@@ -687,34 +671,34 @@ class TestContextShaping:
 
     def test_get_similarity_confidence_high(self):
         """get_similarity_confidence returns 'high' for high scores."""
-        from memory_mcp.server import get_similarity_confidence
+        from memory_mcp.helpers import get_similarity_confidence
 
-        assert get_similarity_confidence(0.90) == "high"
-        assert get_similarity_confidence(0.95) == "high"
+        assert get_similarity_confidence(0.90, 0.85, 0.70) == "high"
+        assert get_similarity_confidence(0.95, 0.85, 0.70) == "high"
 
     def test_get_similarity_confidence_medium(self):
         """get_similarity_confidence returns 'medium' for medium scores."""
-        from memory_mcp.server import get_similarity_confidence
+        from memory_mcp.helpers import get_similarity_confidence
 
-        assert get_similarity_confidence(0.75) == "medium"
-        assert get_similarity_confidence(0.80) == "medium"
+        assert get_similarity_confidence(0.75, 0.85, 0.70) == "medium"
+        assert get_similarity_confidence(0.80, 0.85, 0.70) == "medium"
 
     def test_get_similarity_confidence_low(self):
         """get_similarity_confidence returns 'low' for low scores."""
-        from memory_mcp.server import get_similarity_confidence
+        from memory_mcp.helpers import get_similarity_confidence
 
-        assert get_similarity_confidence(0.50) == "low"
-        assert get_similarity_confidence(0.65) == "low"
+        assert get_similarity_confidence(0.50, 0.85, 0.70) == "low"
+        assert get_similarity_confidence(0.65, 0.85, 0.70) == "low"
 
     def test_get_similarity_confidence_none(self):
         """get_similarity_confidence returns 'unknown' for None."""
-        from memory_mcp.server import get_similarity_confidence
+        from memory_mcp.helpers import get_similarity_confidence
 
-        assert get_similarity_confidence(None) == "unknown"
+        assert get_similarity_confidence(None, 0.85, 0.70) == "unknown"
 
-    def test_format_memories_for_llm_empty(self):
+    def test_format_memories_for_llm_empty(self, storage):
         """format_memories_for_llm handles empty list."""
-        from memory_mcp.server import format_memories_for_llm
+        from memory_mcp.server.app import format_memories_for_llm
 
         formatted, summary = format_memories_for_llm([])
         assert formatted == []
@@ -722,7 +706,7 @@ class TestContextShaping:
 
     def test_format_memories_for_llm_basic(self, storage):
         """format_memories_for_llm creates formatted memories with annotations."""
-        from memory_mcp.server import format_memories_for_llm
+        from memory_mcp.server.app import format_memories_for_llm
 
         # Store a memory
         mem_id, _ = storage.store_memory(
@@ -744,7 +728,7 @@ class TestContextShaping:
 
     def test_format_memories_for_llm_hot_cache_hint(self, storage):
         """format_memories_for_llm shows hot cache hint for promoted memories."""
-        from memory_mcp.server import format_memories_for_llm
+        from memory_mcp.server.app import format_memories_for_llm
 
         mem_id, _ = storage.store_memory("Hot memory content", MemoryType.PROJECT)
         storage.promote_to_hot(mem_id)
@@ -758,7 +742,7 @@ class TestContextShaping:
 
     def test_format_memories_for_llm_summary(self, storage):
         """format_memories_for_llm generates context summary."""
-        from memory_mcp.server import format_memories_for_llm
+        from memory_mcp.server.app import format_memories_for_llm
 
         # Store different memory types
         id1, _ = storage.store_memory("Project fact 1", MemoryType.PROJECT)
@@ -777,18 +761,7 @@ class TestContextShaping:
 
     def test_recall_includes_formatted_context(self, storage, monkeypatch):
         """recall response includes formatted_context and context_summary."""
-        import memory_mcp.server as server_module
-        from memory_mcp.server import app as server_app
-        from memory_mcp.server.tools import cold_storage
-
-        monkeypatch.setattr(server_module, "storage", storage)
-        monkeypatch.setattr(server_module, "settings", storage.settings)
-        # Also patch the app module where recall() gets storage from
-        monkeypatch.setattr(server_app, "storage", storage)
-        monkeypatch.setattr(server_app, "settings", storage.settings)
-        # And patch cold_storage which imports storage at module load time
-        monkeypatch.setattr(cold_storage, "storage", storage)
-        monkeypatch.setattr(cold_storage, "settings", storage.settings)
+        from memory_mcp.server.tools import cold_storage as server_module
 
         # Store a memory
         storage.store_memory(
@@ -819,9 +792,6 @@ class TestInputValidation:
         """list_memories returns error for negative offset."""
         from memory_mcp.server.tools import cold_storage
 
-        monkeypatch.setattr(cold_storage, "storage", storage)
-        monkeypatch.setattr(cold_storage, "settings", storage.settings)
-
         list_fn = cold_storage.list_memories
         result = list_fn(offset=-1)
 
@@ -834,9 +804,6 @@ class TestInputValidation:
         """list_memories returns error for limit < 1."""
         from memory_mcp.server.tools import cold_storage
 
-        monkeypatch.setattr(cold_storage, "storage", storage)
-        monkeypatch.setattr(cold_storage, "settings", storage.settings)
-
         list_fn = cold_storage.list_memories
         result = list_fn(limit=0)
 
@@ -848,9 +815,6 @@ class TestInputValidation:
     def test_list_memories_accepts_valid_params(self, storage, monkeypatch):
         """list_memories works with valid offset and limit."""
         from memory_mcp.server.tools import cold_storage
-
-        monkeypatch.setattr(cold_storage, "storage", storage)
-        monkeypatch.setattr(cold_storage, "settings", storage.settings)
 
         # Store a memory
         storage.store_memory("Test memory", MemoryType.PROJECT)
@@ -870,7 +834,7 @@ class TestRegisteredTools:
         """The server registers only the seventeen supported tools."""
         import asyncio
 
-        from memory_mcp.server.app import mcp
+        from memory_mcp.server import mcp
 
         expected = {
             "remember",
@@ -893,3 +857,32 @@ class TestRegisteredTools:
         }
         registered = {tool.name for tool in asyncio.run(mcp.list_tools())}
         assert registered == expected
+
+
+def test_concurrent_mcp_servers_keep_tools_and_resources_isolated(tmp_path):
+    import asyncio
+
+    from fastmcp import Client
+
+    from memory_mcp.server import create_server
+
+    async def exercise(name, ready, other):
+        store = Storage(Settings(db_path=tmp_path / f"{name}.db"))
+        try:
+            async with Client(create_server(store)) as client:
+                await client.call_tool("remember", {"content": name, "session_id": "same"})
+                await client.call_tool("promote", {"memory_id": 1})
+                ready.set()
+                await other.wait()
+                response = await client.read_resource("memory://hot-cache")
+                assert name in response[0].text
+                assert store.get_memory(1).content == name
+                assert store.get_memory(2) is None
+        finally:
+            store.close()
+
+    async def run():
+        a, b = asyncio.Event(), asyncio.Event()
+        await asyncio.gather(exercise("coordinator-one", a, b), exercise("coordinator-two", b, a))
+
+    asyncio.run(run())

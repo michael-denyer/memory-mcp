@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime
 
 from memory_mcp.categorization import get_category_ttl
+from memory_mcp.config import Settings
 from memory_mcp.logging import get_logger
+from memory_mcp.models import MemoryType
+
+
+def trust_halflife(settings: Settings, memory_type: MemoryType | None) -> float:
+    return {
+        MemoryType.PROJECT: settings.trust_decay_project_days,
+        MemoryType.PATTERN: settings.trust_decay_pattern_days,
+        MemoryType.REFERENCE: settings.trust_decay_reference_days,
+        MemoryType.CONVERSATION: settings.trust_decay_conversation_days,
+        MemoryType.EPISODIC: settings.trust_decay_episodic_days,
+    }.get(memory_type, settings.trust_decay_halflife_days)
+
+
+def decayed_trust(base: float, activity: datetime, accesses: int, halflife: float) -> float:
+    decay, _ = _compute_recency_score(activity, halflife)
+    usage = min(1.5, 1 + 0.1 * math.log1p(max(0, accesses)))
+    return base * min(1.0, decay * usage)
+
 
 log = get_logger("scoring")
 
@@ -232,28 +252,7 @@ def compute_importance_score(
     Returns:
         Importance score between 0.0 and 1.0
     """
-    length_score = _compute_length_score(len(content))
-    code_matches = _count_pattern_matches(content, _CODE_INDICATORS)
-    code_score = min(1.0, code_matches * 0.25)
-    entity_matches = _count_pattern_matches(content, _ENTITY_PATTERNS)
-    entity_score = min(1.0, entity_matches * 0.2)
-
-    total = length_score * length_weight + code_score * code_weight + entity_score * entity_weight
-    result = round(min(1.0, max(0.0, total)), 3)
-
-    log.debug(
-        "compute_importance: {:.3f} (len={:.2f}*{}, code={:.2f}*{}, ent={:.2f}*{}) chars={}",
-        result,
-        length_score,
-        length_weight,
-        code_score,
-        code_weight,
-        entity_score,
-        entity_weight,
-        len(content),
-    )
-
-    return result
+    return get_importance_breakdown(content, length_weight, code_weight, entity_weight)["score"]
 
 
 def get_importance_breakdown(

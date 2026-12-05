@@ -2,10 +2,11 @@
 
 import os
 import uuid
+from dataclasses import dataclass, field
 
-from fastmcp import FastMCP
+from fastmcp.server.dependencies import get_context
 
-from memory_mcp.config import find_bootstrap_files, get_settings
+from memory_mcp.config import find_bootstrap_files
 from memory_mcp.helpers import (
     build_ranking_factors as _build_ranking_factors,
 )
@@ -21,11 +22,7 @@ from memory_mcp.helpers import (
 from memory_mcp.helpers import (
     get_promotion_suggestions as _get_promotion_suggestions,
 )
-from memory_mcp.helpers import (
-    get_similarity_confidence as _get_similarity_confidence,
-)
 from memory_mcp.logging import (
-    configure_logging,
     get_logger,
 )
 from memory_mcp.models import DisplayCluster, Memory
@@ -34,20 +31,26 @@ from memory_mcp.storage import MemoryType, RecallMode, Storage
 
 log = get_logger("server")
 
-# ========== Shared State ==========
-settings = get_settings()
-configure_logging(level=settings.log_level, log_format=settings.log_format)
-storage = Storage(settings)
-mcp = FastMCP("memory-mcp")
 
-log.info("Memory MCP server initialized")
+@dataclass
+class Runtime:
+    storage: Storage
+    bootstrap_attempts: set[str] = field(default_factory=set)
+    local_id: str = field(default_factory=lambda: "server-local:" + uuid.uuid4().hex)
 
 
-# ========== Helper Function Wrappers ==========
+def runtime() -> Runtime:
+    return get_context().lifespan_context["memory"]
+
+
+def get_storage() -> Storage:
+    return runtime().storage
 
 
 def build_ranking_factors(mode: RecallMode | None, prefix: str = "") -> str:
-    """Build ranking factors string using module storage."""
+    """Build ranking factors string using server storage."""
+    storage = get_storage()
+    settings = storage.settings
     mode_config = storage.get_recall_mode_config(mode or RecallMode.BALANCED)
     mode_name = mode.value if mode else "balanced"
     return _build_ranking_factors(
@@ -63,12 +66,14 @@ def build_ranking_factors(mode: RecallMode | None, prefix: str = "") -> str:
 
 
 def get_promotion_suggestions(memories: list[Memory], max_suggestions: int = 2) -> list[dict]:
-    """Get promotion suggestions using module settings."""
+    """Get promotion suggestions using server settings."""
+    settings = get_storage().settings
     return _get_promotion_suggestions(memories, settings.promotion_threshold, max_suggestions)
 
 
 def format_memories_for_llm(memories: list[Memory]):
-    """Format memories for LLM using module settings."""
+    """Format memories for LLM using server settings."""
+    settings = get_storage().settings
     return _format_memories_for_llm(
         memories,
         settings.high_confidence_threshold,
@@ -76,17 +81,9 @@ def format_memories_for_llm(memories: list[Memory]):
     )
 
 
-def get_similarity_confidence(similarity: float | None) -> str:
-    """Map similarity score to confidence label using module settings."""
-    return _get_similarity_confidence(
-        similarity,
-        settings.high_confidence_threshold,
-        settings.default_confidence_threshold,
-    )
-
-
 def get_auto_project_id() -> str | None:
     """Get the current project ID if project awareness is enabled."""
+    settings = get_storage().settings
     if not settings.project_awareness_enabled:
         return None
     return get_current_project_id()
@@ -94,29 +91,23 @@ def get_auto_project_id() -> str | None:
 
 # ========== Session State ==========
 
-_current_session_id: str | None = None
 
+def get_current_session_id(explicit: str | None = None) -> str:
+    """Stateless clients provide their session on each request."""
+    storage = get_storage()
+    from fastmcp.server.dependencies import get_context
 
-def get_current_session_id() -> str:
-    """Get or create the current server session ID.
-
-    Creates a session on first call, reusing it for all subsequent calls.
-    This enables zero-config session tracking - memories are automatically
-    associated with the current session without requiring explicit session_id.
-    """
-    global _current_session_id
-    if _current_session_id is None:
-        _current_session_id = str(uuid.uuid4())
-        project_path = os.getcwd()
-        storage.create_or_get_session(_current_session_id, project_path=project_path)
-        log.info("Auto-created session: {} for project: {}", _current_session_id, project_path)
-    return _current_session_id
+    session_id = explicit or os.getenv("CLAUDE_CODE_SESSION_ID")
+    if not session_id:
+        try:
+            session_id = "mcp:" + get_context().session_id
+        except RuntimeError:
+            session_id = runtime().local_id
+    storage.create_or_get_session(session_id, project_path=os.getcwd())
+    return session_id
 
 
 # ========== Hot Cache Formatting ==========
-
-# Track whether we've attempted auto-bootstrap this session (per working directory)
-_auto_bootstrap_attempted: set[str] = set()
 
 
 def _try_auto_bootstrap() -> bool:
@@ -127,6 +118,8 @@ def _try_auto_bootstrap() -> bool:
     Disabled by default (auto_bootstrap=False) since markdown files are often
     redundant with what's already in the codebase/context.
     """
+    storage = get_storage()
+    settings = storage.settings
     from pathlib import Path
 
     # Check if auto-bootstrap is enabled (disabled by default)
@@ -136,9 +129,9 @@ def _try_auto_bootstrap() -> bool:
     cwd = os.getcwd()
 
     # Only attempt once per directory per session
-    if cwd in _auto_bootstrap_attempted:
+    if cwd in runtime().bootstrap_attempts:
         return False
-    _auto_bootstrap_attempted.add(cwd)
+    runtime().bootstrap_attempts.add(cwd)
 
     file_paths = find_bootstrap_files(Path(cwd))
     if not file_paths:
@@ -149,6 +142,7 @@ def _try_auto_bootstrap() -> bool:
 
     result = storage.bootstrap_from_files(
         file_paths=file_paths,
+        root=Path(cwd),
         memory_type=MemoryType.PROJECT,
         promote_to_hot=True,
         tags=["auto-bootstrap"],
@@ -176,6 +170,7 @@ def _format_memory_list(memories: list[Memory], header: str, include_ids: bool =
     Returns:
         Formatted string with header and memory items
     """
+    settings = get_storage().settings
     max_chars = settings.hot_cache_display_max_chars
     lines = [header]
 
@@ -208,6 +203,7 @@ def _format_clustered_memory_list(
     Returns:
         Formatted string with headers for each cluster
     """
+    settings = get_storage().settings
     max_chars = settings.hot_cache_display_max_chars
     lines = [header]
 
@@ -233,7 +229,6 @@ def _format_clustered_memory_list(
 # ========== MCP Resources ==========
 
 
-@mcp.resource("memory://promoted-memories")
 def promoted_memories_resource() -> str:
     """All promoted memories (~20 items) - the backing store for hot cache.
 
@@ -248,15 +243,21 @@ def promoted_memories_resource() -> str:
     Project-aware: If project awareness is enabled, filters to current project
     plus global memories.
     """
+    storage = get_storage()
+    settings = storage.settings
     if not settings.promoted_resource_enabled:
         return ""
 
     # Get current project for project-aware hot cache
     project_id = get_auto_project_id()
-    hot_memories = storage.get_promoted_memories(project_id=project_id)
+    hot_memories = storage.get_promoted_memories(
+        scope=storage.cache_scope(project_id, automatic=True)
+    )
 
     if not hot_memories and _try_auto_bootstrap():
-        hot_memories = storage.get_promoted_memories(project_id=project_id)
+        hot_memories = storage.get_promoted_memories(
+            scope=storage.cache_scope(project_id, automatic=True)
+        )
 
     if not hot_memories:
         storage.record_hot_cache_miss()
@@ -282,7 +283,6 @@ def promoted_memories_resource() -> str:
     )
 
 
-@mcp.resource("memory://hot-cache")
 def hot_cache_resource() -> str:
     """Session-aware active memory context - instant recall (0ms).
 
@@ -296,11 +296,13 @@ def hot_cache_resource() -> str:
     Semantic clustering groups related items together.
     Logs injections for feedback loop analysis (7-day retention).
     """
+    storage = get_storage()
+    settings = storage.settings
     if not settings.hot_cache_enabled:
         return "[MEMORY: Hot cache disabled]"
 
     project_id = get_auto_project_id()
-    hot_memories = storage.get_hot_cache(project_id=project_id)
+    hot_memories = storage.get_hot_cache(scope=storage.cache_scope(project_id, automatic=True))
 
     if not hot_memories:
         storage.record_hot_cache_miss()
@@ -340,7 +342,6 @@ def hot_cache_resource() -> str:
     return _format_memory_list(hot_memories, header)
 
 
-@mcp.resource("memory://project-context")
 def project_context_resource() -> str:
     """Project-specific memory context for the current git repository.
 
@@ -351,6 +352,8 @@ def project_context_resource() -> str:
 
     Use this to understand what memories are associated with the current project.
     """
+    storage = get_storage()
+    settings = storage.settings
     project = detect_project()
 
     if not project:

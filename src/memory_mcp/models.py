@@ -38,6 +38,8 @@ class MemorySource(StrEnum):
 class PromotionSource(StrEnum):
     """How a memory was promoted to hot cache."""
 
+    FEEDBACK = "feedback"
+    MINED_APPROVED = "mined_approved"  # Historical promotion provenance
     MANUAL = "manual"  # Explicitly promoted by user
     AUTO_THRESHOLD = "auto_threshold"  # Auto-promoted based on access count
     PREDICTED = "predicted"  # Pre-warmed based on access pattern prediction
@@ -154,6 +156,7 @@ class Memory:
         None  # Subcategory within type (e.g., "decision", "architecture", "import")
     )
     # Helpfulness tracking (feedback loop)
+    exposure_count: int = 0  # Recall and context deliveries
     retrieved_count: int = 0  # Times returned in recall results
     used_count: int = 0  # Times marked as actually helpful
     last_used_at: datetime | None = None  # When last marked as used
@@ -236,6 +239,7 @@ class RecallResult:
     gated_count: int  # How many results filtered by threshold
     mode: RecallMode | None = None  # Mode used for this recall
     guidance: str | None = None  # Hallucination prevention guidance
+    related: list[tuple[Memory, MemoryRelation]] | None = None
 
 
 @dataclass
@@ -332,6 +336,7 @@ class ConsolidationCluster:
     avg_similarity: float  # Average pairwise similarity
     total_access_count: int  # Sum of access counts
     combined_tags: list[str]  # Union of all tags
+    identity: tuple | None = None
 
 
 @dataclass

@@ -30,7 +30,7 @@ from memory_mcp.models import (
     TrustEvent,
     TrustReason,
 )
-from memory_mcp.storage.core import Storage
+from memory_mcp.storage.facade import Storage
 from memory_mcp.storage.memory_crud import ValidationError
 
 __all__ = [

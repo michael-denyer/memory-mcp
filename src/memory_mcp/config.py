@@ -2,12 +2,15 @@
 
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
     """Memory MCP configuration."""
+
+    dashboard_hosts: list[str] = Field(default_factory=list)
+    dashboard_password: SecretStr | None = None
 
     # Database
     db_path: Path = Field(
@@ -20,7 +23,7 @@ class Settings(BaseSettings):
         default="sentence-transformers/all-MiniLM-L6-v2",
         description="Sentence transformer model for embeddings",
     )
-    embedding_dim: int = Field(default=384, description="Embedding dimension")
+    embedding_dim: int = Field(gt=0, default=384, description="Embedding dimension")
     embedding_device: str | None = Field(
         default=None,
         description=(
@@ -30,7 +33,7 @@ class Settings(BaseSettings):
     )
 
     # Promoted memories (backing store for hot cache)
-    promoted_max_items: int = Field(default=20, description="Maximum promoted memories")
+    promoted_max_items: int = Field(gt=0, default=20, description="Maximum promoted memories")
     promoted_resource_enabled: bool = Field(
         default=False,
         description="Enable memory://promoted-memories resource",
@@ -60,7 +63,7 @@ class Settings(BaseSettings):
         default=0.5, description="Weight for recency boost in hot score"
     )
     hot_score_recency_halflife_days: float = Field(
-        default=7.0, description="Half-life in days for recency decay"
+        gt=0, default=7.0, description="Half-life in days for recency decay"
     )
 
     # Logging
@@ -70,7 +73,7 @@ class Settings(BaseSettings):
     )
 
     # Retrieval
-    default_recall_limit: int = Field(default=5, description="Default recall result limit")
+    default_recall_limit: int = Field(gt=0, default=5, description="Default recall result limit")
     default_confidence_threshold: float = Field(
         default=0.7, description="Default similarity threshold for recall"
     )
@@ -89,7 +92,7 @@ class Settings(BaseSettings):
         default=0.1, description="Weight for access count in recall score"
     )
     recall_recency_halflife_days: float = Field(
-        default=30.0, description="Half-life in days for recency decay in recall"
+        gt=0, default=30.0, description="Half-life in days for recency decay in recall"
     )
 
     # Trust scoring
@@ -98,7 +101,7 @@ class Settings(BaseSettings):
     )
     trust_score_mined: float = Field(default=0.7, description="Trust score for mined memories")
     trust_decay_halflife_days: float = Field(
-        default=90.0, description="Default half-life in days for trust decay"
+        gt=0, default=90.0, description="Default half-life in days for trust decay"
     )
     recall_trust_weight: float = Field(
         default=0.1, description="Weight for trust score in recall ranking (0 to disable)"
@@ -113,19 +116,19 @@ class Settings(BaseSettings):
     # Patterns decay faster (code evolves)
     # Conversation facts decay fastest (context-dependent)
     trust_decay_project_days: float = Field(
-        default=180.0, description="Trust decay half-life for project memories"
+        gt=0, default=180.0, description="Trust decay half-life for project memories"
     )
     trust_decay_pattern_days: float = Field(
-        default=60.0, description="Trust decay half-life for pattern memories"
+        gt=0, default=60.0, description="Trust decay half-life for pattern memories"
     )
     trust_decay_reference_days: float = Field(
-        default=120.0, description="Trust decay half-life for reference memories"
+        gt=0, default=120.0, description="Trust decay half-life for reference memories"
     )
     trust_decay_conversation_days: float = Field(
-        default=30.0, description="Trust decay half-life for conversation memories"
+        gt=0, default=30.0, description="Trust decay half-life for conversation memories"
     )
     trust_decay_episodic_days: float = Field(
-        default=7.0, description="Trust decay half-life for episodic memories"
+        gt=0, default=7.0, description="Trust decay half-life for episodic memories"
     )
 
     # Confidence-weighted trust updates
@@ -190,15 +193,15 @@ class Settings(BaseSettings):
 
     # Semantic deduplication
     semantic_dedup_enabled: bool = Field(
-        default=True, description="Merge semantically similar memories on store"
+        default=True, description="Link semantic duplicates while preserving distinct text"
     )
     semantic_dedup_threshold: float = Field(
-        default=0.92, description="Similarity threshold for merging (0.92 = very similar)"
+        default=0.92, description="Similarity threshold for linking near duplicates"
     )
 
     # Memory consolidation (MemoryBank-inspired)
     consolidation_threshold: float = Field(
-        default=0.85, description="Similarity threshold for consolidation clusters"
+        default=0.85, description="Legacy setting. Consolidation requires exact content"
     )
     consolidation_min_cluster_size: int = Field(
         default=2, description="Minimum memories in a cluster to consolidate"
@@ -258,7 +261,7 @@ class Settings(BaseSettings):
         default=0.30, description="Weight for recency in salience"
     )
     salience_recency_halflife_days: float = Field(
-        default=14.0, description="Half-life for recency decay in salience"
+        gt=0, default=14.0, description="Half-life for recency decay in salience"
     )
     salience_promotion_threshold: float = Field(
         default=0.5, description="Minimum salience score for auto-promotion (0-1)"
@@ -323,6 +326,7 @@ class Settings(BaseSettings):
         description="Weight for keyword score in hybrid ranking (0-1)",
     )
     hybrid_keyword_boost_threshold: float = Field(
+        gt=0,
         default=0.4,
         description="Semantic threshold below which keyword boost applies",
     )
@@ -337,13 +341,13 @@ class Settings(BaseSettings):
     )
     auto_link_max: int = Field(default=3, description="Maximum auto-links to create per new memory")
 
-    # Auto-detect contradictions on store
+    # Legacy conflict settings contribute a related-memory threshold
     auto_detect_contradictions: bool = Field(
-        default=True, description="Auto-detect potential contradictions when storing"
+        default=True, description="Link potential conflicts for review"
     )
     contradiction_threshold: float = Field(
         default=0.80,
-        description="Similarity threshold for contradiction detection (same topic = conflict)",
+        description="Similarity threshold for linking possible conflicts for review",
     )
 
     # Recall mode presets
@@ -351,7 +355,7 @@ class Settings(BaseSettings):
     precision_threshold: float = Field(
         default=0.8, description="Threshold for precision recall mode"
     )
-    precision_limit: int = Field(default=3, description="Limit for precision recall mode")
+    precision_limit: int = Field(gt=0, default=3, description="Limit for precision recall mode")
     precision_similarity_weight: float = Field(
         default=0.85, description="Similarity weight for precision mode"
     )
@@ -366,7 +370,9 @@ class Settings(BaseSettings):
     exploratory_threshold: float = Field(
         default=0.5, description="Threshold for exploratory recall mode"
     )
-    exploratory_limit: int = Field(default=10, description="Limit for exploratory recall mode")
+    exploratory_limit: int = Field(
+        gt=0, default=10, description="Limit for exploratory recall mode"
+    )
     exploratory_similarity_weight: float = Field(
         default=0.5, description="Similarity weight for exploratory mode"
     )

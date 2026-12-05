@@ -28,7 +28,7 @@ def test_plugin_hooks_inject_hot_cache():
     def commands(event: str) -> list[str]:
         return [h["command"] for entry in hooks[event] for h in entry["hooks"]]
 
-    assert commands("SessionStart") == ["memory-mcp-cli hot-cache --force"]
+    assert commands("SessionStart") == ["memory-mcp-cli hot-cache --force --bind-session"]
     assert commands("UserPromptSubmit") == ["memory-mcp-cli hot-cache"]
     assert commands("Stop") == ["memory-mcp-cli log-response"]
     assert commands("PreCompact") == ["memory-mcp-cli pre-compact"]

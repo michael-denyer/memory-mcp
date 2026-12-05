@@ -3,10 +3,9 @@
 from memory_mcp.responses import (
     MaintenanceResponse,
 )
-from memory_mcp.server.app import log, mcp, storage
+from memory_mcp.server.app import get_storage, log
 
 
-@mcp.tool
 def db_maintenance() -> MaintenanceResponse:
     """Run database maintenance (vacuum, analyze, auto-demote stale).
 
@@ -14,6 +13,7 @@ def db_maintenance() -> MaintenanceResponse:
     query planner statistics, and demotes stale hot memories
     (if auto_demote is enabled).
     """
+    storage = get_storage()
     log.info("db_maintenance() called")
     result = storage.maintenance()
     log.info(
