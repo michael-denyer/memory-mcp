@@ -3,7 +3,6 @@
 import sqlite3
 import threading
 from contextlib import contextmanager
-from functools import cached_property
 from pathlib import Path
 from typing import Iterator
 
@@ -35,6 +34,7 @@ class Database:
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()  # Reentrant lock for nested calls
         self._embedding_engine_instance = provider
+        self._classifier_instance: EmbeddingClassifier | None = None
         log.info("Storage initialized with db_path={}", self.settings.db_path)
 
     @property
@@ -186,6 +186,9 @@ class Database:
             (str(dimension),),
         )
 
-    @cached_property
+    @property
     def _classifier(self) -> EmbeddingClassifier:
-        return get_classifier(self._embedding_engine)
+        with self._lock:
+            if self._classifier_instance is None:
+                self._classifier_instance = get_classifier(self._embedding_engine)
+            return self._classifier_instance
