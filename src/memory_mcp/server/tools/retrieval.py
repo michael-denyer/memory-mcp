@@ -31,6 +31,6 @@ def mark_memory_used(
             updated_count=updated,
         )
     return success_response(
-        "Memory missing or delivery already credited",
+        "No uncredited delivery for this session. Pass the session_id used for recall.",
         updated_count=0,
     )

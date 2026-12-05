@@ -22,9 +22,9 @@ def test_mcp_delivery_and_bound_session(temp_settings, monkeypatch):
     async def call():
         async with Client(app.mcp) as client:
             await client.call_tool("remember", {"content": query, "session_id": "client"})
-            reply = await client.call_tool("recall", {"query": query})
+            reply = await client.call_tool("recall", {"query": query, "session_id": "client"})
             assert len(reply.structured_content["memories"]) == 1
-            await client.call_tool("mark_memory_used", {"memory_id": 1})
+            await client.call_tool("mark_memory_used", {"memory_id": 1, "session_id": "client"})
 
     asyncio.run(call())
     m = s.get_memory(1)
