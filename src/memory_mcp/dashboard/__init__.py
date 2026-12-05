@@ -1,7 +1,5 @@
 """Web dashboard for Memory MCP."""
 
-from ipaddress import ip_address
-
 
 def run_dashboard(
     host: str = "127.0.0.1",
@@ -15,16 +13,23 @@ def run_dashboard(
         port: Port to bind to.
         reload: Enable auto-reload for development.
     """
-    if host.lower() == "localhost":
-        host = "127.0.0.1"
-    if not ip_address(host).is_loopback:
-        raise ValueError("The unauthenticated dashboard requires a loopback address")
-
     import uvicorn
+
+    from memory_mcp.config import get_settings
+    from memory_mcp.dashboard.security import LOOPBACK
+
+    if host not in LOOPBACK:
+        settings = get_settings()
+        if not settings.dashboard_password or not settings.dashboard_hosts:
+            raise ValueError(
+                "Remote binding requires MEMORY_MCP_DASHBOARD_HOSTS and "
+                "MEMORY_MCP_DASHBOARD_PASSWORD"
+            )
 
     uvicorn.run(
         "memory_mcp.dashboard.app:app",
-        host=host,
+        access_log=False,
+        host="127.0.0.1" if host == "localhost" else host,
         port=port,
         reload=reload,
         log_level="info",

@@ -54,6 +54,9 @@ jobs:
         with:
           enable-cache: false
 
+      - name: Check release manifests
+        run: python3 scripts/release.py --tag "$GITHUB_REF_NAME"
+
       - name: Build package
         run: uv build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -81,7 +84,7 @@ jobs:
     name: Publish to MCP Registry
     needs: pypi
     environment: mcp-registry
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       id-token: write # OIDC auth to the registry — no secret needed
       contents: read
@@ -106,15 +109,11 @@ jobs:
           echo "PyPI never served ${VERSION} after 5 minutes" >&2
           exit 1
 
-      - name: Install mcp-publisher
-        run: |
-          archive="$RUNNER_TEMP/mcp-publisher.tar.gz"
-          curl --fail --location --show-error --output "$archive" https://github.com/modelcontextprotocol/registry/releases/download/v1.8.17/mcp-publisher_linux_amd64.tar.gz
-          echo "4fbfe8236becd291a7a37b3e2cd7d5a6171ecf25c62a47f4fe92ef9b92007f9b  $archive" | sha256sum --check
-          tar -xzf "$archive" mcp-publisher
+      - name: Verify and install mcp-publisher
+        run: bash scripts/install-publisher.sh
 
       - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github-oidc
+        run: '"$RUNNER_TEMP/registry/mcp-publisher" login github-oidc'
 
       - name: Publish server to MCP Registry
-        run: ./mcp-publisher publish
+        run: '"$RUNNER_TEMP/registry/mcp-publisher" publish'

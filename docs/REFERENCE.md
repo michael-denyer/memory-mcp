@@ -13,75 +13,39 @@ With the Claude Code plugin (`claude plugins add michael-denyer/memory-mcp`), th
 | `/memory-mcp:hot-cache` | View and manage hot cache |
 | `/memory-mcp:stats` | Show memory statistics |
 | `/memory-mcp:bootstrap` | Seed from project docs |
-| `/memory-mcp:trust` | Validate or invalidate memories |
 | `/memory-mcp:link` | Connect related memories |
 | `/memory-mcp:list` | Browse all memories |
 | `/memory-mcp:forget` | Delete a memory |
-| `/memory-mcp:consolidate` | Merge duplicate memories |
 | `/memory-mcp:maintenance` | Run database maintenance |
 | `/memory-mcp:session` | Manage session context |
 
 ## Tools
 
-### Memory Operations
+The table lists all parameters. The MCP tool schemas specify required fields and defaults.
+Use the same client session ID on each request that accepts one, including feedback.
 
-| Tool | Description |
-|------|-------------|
-| `remember(content, type, tags)` | Store a memory with semantic embedding |
-| `recall(query, limit, threshold, expand_relations)` | Semantic search with confidence gating and optional multi-hop expansion |
-| `recall_by_tag(tag)` | Filter memories by tag |
-| `forget(memory_id)` | Delete a memory |
-| `list_memories(limit, offset, type)` | Browse all memories |
+| Tool and parameters | Purpose |
+| --- | --- |
+| `remember(content, memory_type, tags, category, session_id)` | Store a fact or update the matching exact record. |
+| `recall(query, mode, limit, threshold, memory_type, include_related, session_id, expand_relations)` | Rank and deliver visible memories. |
+| `forget(memory_id)` | Delete one memory. |
+| `update_memory(memory_id, content, tags, category, memory_type)` | Edit one memory in place. |
+| `list_memories(limit, offset, memory_type, tag, category, include_all_projects)` | Browse stored records. |
+| `memory_stats()` | Report storage statistics. |
+| `hot_cache_status()` | Inspect promoted records and metrics. |
+| `promote(memory_id)` | Add a record to the promoted set. |
+| `demote(memory_id)` | Remove it from the promoted set. |
+| `pin(memory_id)` | Protect a record from automatic eviction. |
+| `unpin(memory_id)` | Allow automatic eviction. |
+| `bootstrap_project(root_path, file_patterns, promote_to_hot, memory_type, tags)` | Import documents within the selected project. |
+| `link_memories(from_memory_id, to_memory_id, relation_type)` | Create a relationship. |
+| `get_related_memories(memory_id, relation_type, direction)` | Inspect relationships. |
+| `mark_memory_used(memory_id, feedback, session_id)` | Credit a delivery in this session. |
+| `end_session(session_id, promote_top, promote_type)` | End a session and optionally convert episodic memories. |
+| `db_maintenance()` | Maintain the database and hot cache. |
 
-### Hot Cache Management
-
-| Tool | Description |
-|------|-------------|
-| `hot_cache_status()` | Show contents, metrics, and effectiveness |
-| `promote(memory_id)` | Manually promote to hot cache |
-| `demote(memory_id)` | Remove from hot cache (keeps in cold storage) |
-| `pin_memory(memory_id)` | Pin memory (prevents auto-eviction) |
-| `unpin_memory(memory_id)` | Unpin memory (allows auto-eviction) |
-
-### Cold Start / Seeding
-
-| Tool | Description |
-|------|-------------|
-| `bootstrap_project(root, files, promote)` | Auto-detect and seed from project docs (README.md, CONTRIBUTING.md, etc.) |
-| `seed_from_text(content, type, promote)` | Parse text into memories |
-| `seed_from_file(path, type, promote)` | Import from file (e.g., CLAUDE.md) |
-
-### Knowledge Graph
-
-| Tool | Description |
-|------|-------------|
-| `link_memories(from_id, to_id, relation, metadata)` | Create relationship between memories |
-| `unlink_memories(from_id, to_id, relation)` | Remove relationship(s) |
-| `get_related_memories(memory_id, relation, direction)` | Find connected memories |
-
-Relation types: `relates_to`, `depends_on`, `supersedes`, `refines`, `contradicts`, `elaborates`
-
-### Trust Management
-
-| Tool | Description |
-|------|-------------|
-| `strengthen_trust(memory_id, amount, reason)` | Increase confidence in a memory |
-| `weaken_trust(memory_id, amount, reason)` | Decrease confidence (e.g., found outdated) |
-
-### Retrieval Quality
-
-| Tool | Description |
-|------|-------------|
-| `mark_memory_used(memory_id, feedback)` | Mark a recalled memory as actually helpful |
-| `retrieval_quality_stats(memory_id, days)` | Get stats on which memories are retrieved vs used |
-
-### Session Tracking
-
-| Tool | Description |
-|------|-------------|
-| `get_or_create_session(session_id, topic)` | Track conversation context |
-| `get_session_memories(session_id)` | Retrieve memories from a session |
-| `end_session(session_id, promote_top)` | End session and promote top episodic memories to long-term storage |
+Relationships can be `relates_to`, `depends_on`, `supersedes`, `refines`,
+`contradicts`, `elaborates` or `mentions`. Similarity alone cannot establish a contradiction.
 
 ## Memory Types
 
@@ -180,11 +144,11 @@ Session-aware active memory context (Engram-inspired). Provides contextually rel
 2. Predicted next memories (from access pattern learning)
 3. Top salience promoted items (to fill remaining slots)
 
-Focused context (~10 items) designed for active work. **Auto-bootstrap**: If empty, auto-seeds from project docs.
+Focused context (~10 items) designed for active work.
 
 ### Promoted Memories (`memory://promoted-memories`)
 
-Backing store of frequently-used memories. Contents available via MCP resource (disabled by default).
+When auto-bootstrap is enabled, an empty promoted set can be seeded from project docs. Contents available via MCP resource (disabled by default).
 
 - Memories auto-promoted after 3+ uses appear here
 - Keeps system prompts lean (~20 items max)
@@ -200,7 +164,7 @@ Shows the current project (detected from git) and its associated memories:
 
 ## Injected-Memory Usage Tracking
 
-When Claude's response contains distinctive tokens from injected memories, `log-response` automatically marks those memories as "used" for helpfulness tracking.
+When a reply contains distinctive tokens from memories delivered in the same session and project, `log-response` automatically marks those memories as "used" for helpfulness tracking.
 
 Distinctive tokens are:
 

@@ -42,7 +42,7 @@ This project differentiates from generic memory servers (like mcp-memory-service
    - Audit trail for trust changes
 
 8. **Memory Consolidation**
-   - `consolidate` CLI merges semantically similar memories
+   - `consolidate` CLI merges eligible exact duplicates within the same project
    - Reduces redundancy while preserving information
 
 ## Architecture

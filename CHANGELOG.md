@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Exact repeats share an ID within one owner. Similar text now creates a distinct memory and may be linked for review. Consolidation only merges exact duplicates with matching provenance and no protected history.
+- Schema 20 re-keys existing memories and preserves duplicate IDs. Historical mining tables and promotion sources are retained for compatibility. Local-only repositories use a path-specific identifier. Ambiguous old basename-only owners stay accessible through the all-projects view.
+
 - **Hybrid FTS5 search unions keyword and vector candidates** - Exact keyword matches outside the vector top-K now enter ranking, and keyword scoring never lowers a strong vector similarity score.
 - **`bootstrap_project` aligns with CLI defaults** - `promote_to_hot` now defaults to `false`, and `file_patterns` outside `root_path` are rejected.
 - **MCP tool enums use `Literal[...]`** - Tool schemas advertise valid enum values directly to MCP clients.
@@ -29,9 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Stop double-counting `retrieved_count`** - `record_retrieval_event` no longer increments `retrieved_count` a second time after `recall()`.
 - **Update `utility_score` on hook auto-mark** - `mark_used_memories` now recomputes Bayesian `utility_score` and scopes injections to the current project.
 - **Isolate all hot-cache slots by project** - `get_recent_recalls` and `predict_next_memories` now respect `project_id`.
-- **Stop false-positive auto-contradictions** - Added a conflict heuristic so elaborations on an existing fact are no longer tagged `contradicts`.
 - **Fix UTC vs local-time decay math** - Standardized decay and staleness calculations on UTC to match SQLite `CURRENT_TIMESTAMP`.
-- **Consolidation and merge safety** - Consolidation now excludes pinned memories from clusters, never merges across projects, reuses persisted vectors via matrix multiply, and repoints relationships; semantic merges keep project-scoped hashes and use `DELETE`+`INSERT` on `vec0`.
 - **Wire retention cleanups into `maintenance()`** - `Storage.maintenance()` now prunes old injections, retrieval events, stale memories, old access sequences, and injection stamp files; Stop-hook maintenance is throttled to once per hour.
 - **Atomic cross-process hot-cache metrics and thread safety** - Replaced the in-memory metrics blob with atomic SQL counter updates inside caller transactions, moved `CachedEmbeddingProvider` to a locked `OrderedDict`, fixed `provider=None` crashes in `ml_classification`, and fixed dashboard `index()`/`api_stats()` to read `storage.db_path`.
 
@@ -68,8 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Code does not scan for components. No slash command or skill loaded before this
 - **Embedding engine is built on first use** - `Storage.__init__` no longer constructs an
   `EmbeddingEngine`, so a hook that only reads SQL never touches the model stack
-- **Schema version 19** - `migrate_v18_to_v19` drops `mining_runs`, `mined_patterns` and
-  `output_log`. Existing databases lose the three tables the first time they are opened
+- **Schema version 19** - Mining tables were retired. The cleanup migration was later removed.
 - **`bootstrap` promotes only when asked** - `--promote` is opt-in and `--no-promote` is the
   default. Bootstrapping a repo used to push every parsed chunk into the hot cache, which buried
   the memories that earned their place through use

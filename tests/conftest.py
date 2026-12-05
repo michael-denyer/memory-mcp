@@ -52,8 +52,6 @@ def mock_embedding_engine():
     Embeddings are deterministic based on content hash for reproducibility.
     """
     with (
-        patch("memory_mcp.embeddings.get_embedding_engine", MockEmbeddingEngine),
-        patch("memory_mcp.embeddings.EmbeddingEngine", MockEmbeddingEngine),
         patch("memory_mcp.storage.core.EmbeddingEngine", MockEmbeddingEngine),
     ):
         yield
@@ -74,3 +72,15 @@ def temp_settings():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         yield Settings(db_path=db_path)
+
+
+@pytest.fixture
+def storage(tmp_path):
+    """Use a fresh database for each operation and regression."""
+    from memory_mcp.storage import Storage
+
+    db = Storage(Settings(db_path=tmp_path / "test.db", semantic_dedup_enabled=False))
+    try:
+        yield db
+    finally:
+        db.close()

@@ -1,14 +1,8 @@
-"""Pydantic response models for MCP tools.
-
-This module contains all Pydantic BaseModel classes used as return types
-for MCP tool functions. Extracted from server.py for cleaner organization.
-"""
+"""Wire types and converters for registered MCP tools."""
 
 from pydantic import BaseModel, Field
 
-from memory_mcp.models import Memory, MemoryRelation, Session
-
-# ========== Core Response Models ==========
+from memory_mcp.models import Memory, MemoryRelation
 
 
 class MemoryResponse(BaseModel):
@@ -96,9 +90,6 @@ class StatsResponse(BaseModel):
     by_source: dict[str, int]
 
 
-# ========== Hot Cache Response Models ==========
-
-
 class HotCacheMetricsResponse(BaseModel):
     """Metrics for hot cache observability."""
 
@@ -130,53 +121,6 @@ class HotCacheResponse(BaseModel):
     effectiveness: HotCacheEffectivenessResponse
 
 
-# ========== Relationship Response Models ==========
-
-
-class RelationshipStatsResponse(BaseModel):
-    """Statistics about memory relationships."""
-
-    total_relationships: int
-    by_type: dict[str, int]
-    linked_memories: int
-
-
-# ========== Session Response Models ==========
-
-
-class SessionResponse(BaseModel):
-    """Response for a conversation session."""
-
-    id: str
-    started_at: str
-    last_activity_at: str
-    topic: str | None
-    project_path: str | None
-    memory_count: int
-    log_count: int
-
-
-class CrossSessionPatternResponse(BaseModel):
-    """Pattern appearing across multiple sessions."""
-
-    content: str
-    memory_type: str
-    session_count: int
-    total_accesses: int
-    sessions: list[str]
-
-
-# ========== Seeding Response Models ==========
-
-
-class SeedResult(BaseModel):
-    """Result from seeding operation."""
-
-    memories_created: int
-    memories_skipped: int
-    errors: list[str]
-
-
 class BootstrapResponse(BaseModel):
     """Response for bootstrap operation."""
 
@@ -188,44 +132,6 @@ class BootstrapResponse(BaseModel):
     hot_cache_promoted: int = 0
     errors: list[str] = Field(default_factory=list)
     message: str = ""
-
-
-# ========== Trust Response Models ==========
-
-
-class TrustResponse(BaseModel):
-    """Response for trust operations."""
-
-    memory_id: int
-    old_trust: float
-    new_trust: float
-    message: str
-
-
-class TrustHistoryEntry(BaseModel):
-    """A single trust history entry."""
-
-    id: int
-    memory_id: int
-    reason: str
-    old_trust: float
-    new_trust: float
-    delta: float
-    similarity: float | None
-    note: str | None
-    created_at: str
-
-
-class TrustHistoryResponse(BaseModel):
-    """Response for trust history query."""
-
-    memory_id: int
-    entries: list[TrustHistoryEntry]
-    current_trust: float
-    total_changes: int
-
-
-# ========== Maintenance Response Models ==========
 
 
 class MaintenanceResponse(BaseModel):
@@ -245,94 +151,6 @@ class MaintenanceResponse(BaseModel):
     sequences_decayed: int = 0
     low_utility_penalized: int = 0
     injection_stamps_cleaned: int = 0
-
-
-class AuditEntryResponse(BaseModel):
-    """Single audit log entry."""
-
-    id: int
-    operation: str
-    target_type: str | None
-    target_id: int | None
-    details: str | None
-    timestamp: str
-
-
-class AuditHistoryResponse(BaseModel):
-    """Audit history response."""
-
-    entries: list[AuditEntryResponse]
-    count: int
-
-
-class VectorRebuildResponse(BaseModel):
-    """Response from vector rebuild operation."""
-
-    success: bool
-    vectors_cleared: int
-    memories_total: int
-    memories_embedded: int
-    memories_failed: int
-    new_dimension: int
-    new_model: str
-    message: str
-
-
-# ========== Contradiction Response Models ==========
-
-
-class ContradictionResponse(BaseModel):
-    """Response for a single potential contradiction."""
-
-    memory_a: MemoryResponse
-    memory_b: MemoryResponse
-    similarity: float
-    already_linked: bool
-
-
-class ContradictionPairResponse(BaseModel):
-    """Response for marked contradiction pair."""
-
-    memory_a: MemoryResponse
-    memory_b: MemoryResponse
-    relationship: RelationshipResponse
-
-
-# ========== Predictive Cache Response Models ==========
-
-
-class AccessPatternResponse(BaseModel):
-    """Response for access pattern between memories."""
-
-    from_memory_id: int
-    to_memory_id: int
-    count: int
-    probability: float
-    last_seen: str
-
-
-class PredictionResponse(BaseModel):
-    """Response for memory prediction."""
-
-    memory: MemoryResponse
-    probability: float
-    source_memory_id: int
-
-
-# ========== Converter Functions ==========
-
-
-def session_to_response(s: Session) -> SessionResponse:
-    """Convert Session to response model."""
-    return SessionResponse(
-        id=s.id,
-        started_at=s.started_at.isoformat(),
-        last_activity_at=s.last_activity_at.isoformat(),
-        topic=s.topic,
-        project_path=s.project_path,
-        memory_count=s.memory_count,
-        log_count=s.log_count,
-    )
 
 
 def relation_to_response(r: MemoryRelation) -> RelationshipResponse:

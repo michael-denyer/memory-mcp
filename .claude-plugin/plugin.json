@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "memory-mcp-cli hot-cache --force"
+            "command": "memory-mcp-cli hot-cache --force --bind-session"
           }
         ]
       }

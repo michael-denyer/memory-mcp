@@ -4,12 +4,14 @@ This module handles automatic detection of the current project (git repo)
 and provides utilities for project-aware memory operations.
 """
 
+import hashlib
 import os
 import re
 import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from memory_mcp.logging import get_logger
 
@@ -43,49 +45,44 @@ def _run_git_command(args: list[str], cwd: str | None = None) -> str | None:
         return None
 
 
-def _normalize_git_url(url: str) -> str | None:
-    """Extract owner/repo from various git URL formats.
-
-    Handles:
-    - https://github.com/owner/repo.git
-    - git@github.com:owner/repo.git
-    - https://gitlab.com/owner/repo
-    - ssh://git@bitbucket.org/owner/repo.git
-
-    Returns:
-        Normalized "host/owner/repo" string, or None if unparseable.
-    """
+def sanitize_remote(url: str | None) -> str | None:
+    """Keep only a supported transport, host and repository path."""
     if not url:
         return None
+    scp = re.fullmatch(r"git@([\w.-]+):([^?#]+)", url)
+    if scp:
+        return url
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in {"https", "http", "ssh"} or not parts.hostname:
+            return None
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    except ValueError:
+        return None
 
-    # Remove .git suffix
-    url = url.rstrip("/")
-    if url.endswith(".git"):
-        url = url[:-4]
 
-    # SSH format: git@github.com:owner/repo
-    ssh_match = re.match(r"git@([^:]+):(.+)", url)
-    if ssh_match:
-        host, path = ssh_match.groups()
-        # Normalize common hosts
-        host = _normalize_host(host)
-        return f"{host}/{path}"
+def _normalize_git_url(url: str | None) -> str | None:
+    safe = sanitize_remote(url)
+    if not safe:
+        return None
+    if safe.startswith("git@"):
+        host, path = safe[4:].split(":", 1)
+    else:
+        parts = urlsplit(safe)
+        host, path = parts.netloc, parts.path
+    path = path.strip("/").removesuffix(".git")
+    return f"{_normalize_host(host)}/{path}" if path else None
 
-    # HTTPS format: https://github.com/owner/repo
-    https_match = re.match(r"https?://([^/]+)/(.+)", url)
-    if https_match:
-        host, path = https_match.groups()
-        host = _normalize_host(host)
-        return f"{host}/{path}"
 
-    # SSH with ssh:// prefix: ssh://git@github.com/owner/repo
-    ssh_prefix_match = re.match(r"ssh://[^@]+@([^/]+)/(.+)", url)
-    if ssh_prefix_match:
-        host, path = ssh_prefix_match.groups()
-        host = _normalize_host(host)
-        return f"{host}/{path}"
-
-    return None
+def local_project_id(root: str) -> str:
+    path = Path(root).resolve()
+    key = hashlib.sha256(os.fsencode(path)).hexdigest()[:16]
+    return f"local/{key}/{path.name}"
 
 
 def _normalize_host(host: str) -> str:
@@ -139,8 +136,12 @@ def get_git_remote_url(path: str | None = None) -> str | None:
     return None
 
 
-@lru_cache(maxsize=16)
 def detect_project(path: str | None = None) -> ProjectInfo | None:
+    return _detect_project(str(Path(path or os.getcwd()).resolve()))
+
+
+@lru_cache(maxsize=16)
+def _detect_project(path: str) -> ProjectInfo | None:
     """Detect the current project from git repository.
 
     Args:
@@ -158,7 +159,7 @@ def detect_project(path: str | None = None) -> ProjectInfo | None:
         return None
 
     # Get remote URL
-    remote_url = get_git_remote_url(cwd)
+    remote_url = sanitize_remote(get_git_remote_url(cwd))
     normalized = _normalize_git_url(remote_url) if remote_url else None
 
     # Determine project ID and name
@@ -169,7 +170,7 @@ def detect_project(path: str | None = None) -> ProjectInfo | None:
         name = normalized.split("/")[-1]
     else:
         # Fall back to directory name for local-only repos
-        project_id = f"local/{Path(git_root).name}"
+        project_id = local_project_id(git_root)
         name = Path(git_root).name
 
     project = ProjectInfo(
@@ -188,7 +189,7 @@ def clear_project_cache() -> None:
 
     Useful when the working directory changes.
     """
-    detect_project.cache_clear()
+    _detect_project.cache_clear()
 
 
 def get_current_project_id(path: str | None = None) -> str | None:

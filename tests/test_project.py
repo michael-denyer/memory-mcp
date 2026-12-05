@@ -374,3 +374,39 @@ class TestProjectTable:
                 ("github/owner/repo",),
             ).fetchone()
             assert row is not None
+
+
+def test_foreign_recent_prediction_and_relation_are_excluded_before_limits(
+    temp_settings, monkeypatch
+):
+    from click.testing import CliRunner
+
+    from memory_mcp.cli import cli
+    from memory_mcp.storage import MemoryType, RelationType, Storage
+
+    temp_settings.project_include_global = False
+    temp_settings.hot_cache_recent_recalls_limit = 1
+    temp_settings.hot_cache_predictions_limit = 1
+    store = Storage(temp_settings)
+    visible, _ = store.store_memory("alpha_visible", MemoryType.PROJECT, project_id="A")
+    predicted, _ = store.store_memory("next_visible", MemoryType.PROJECT, project_id="A")
+    private, _ = store.store_memory("beta_private", MemoryType.PROJECT, project_id="B")
+    for mid in (visible, private):
+        store.record_retrieval_event("q", [mid], [1.0])
+        store.mark_retrieval_used(mid)
+    for mid in (private, private, predicted):
+        store.record_access_sequence(visible, mid)
+    store.link_memories(visible, private, RelationType.RELATES_TO)
+    assert [m.id for m in store.get_hot_cache("A")] == [visible, predicted]
+    hits = store.recall("alpha_visible", project_id="A", expand_relations=True)
+    assert private not in [m.id for m in hits.memories]
+    assert not store.get_memory(private).is_hot
+    store.close()
+
+    monkeypatch.setattr("memory_mcp.cli_hooks.get_current_project_id", lambda: "A")
+    monkeypatch.setenv("MEMORY_MCP_DB_PATH", str(temp_settings.db_path))
+    result = CliRunner().invoke(cli, ["hot-cache", "--force"])
+    assert "alpha_visible" in result.stdout
+    assert "beta_private" not in result.stdout
+    monkeypatch.setattr("memory_mcp.cli_hooks.get_current_project_id", lambda: None)
+    assert not CliRunner().invoke(cli, ["hot-cache", "--force"]).stdout

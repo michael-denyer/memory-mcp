@@ -7,10 +7,7 @@ from pydantic import Field
 from memory_mcp.config import find_bootstrap_files
 from memory_mcp.helpers import parse_memory_type
 from memory_mcp.responses import BootstrapResponse
-from memory_mcp.server.app import (
-    mcp,
-    storage,
-)
+from memory_mcp.server.app import get_storage
 from memory_mcp.storage import MemoryType
 
 
@@ -27,7 +24,6 @@ def _empty_bootstrap_response(
     )
 
 
-@mcp.tool
 def bootstrap_project(
     root_path: Annotated[
         str,
@@ -57,7 +53,7 @@ def bootstrap_project(
 ) -> BootstrapResponse:
     """Bootstrap hot cache from project documentation files.
 
-    Scans for common project documentation files (README.md, CLAUDE.md, etc.),
+    Scans for common project documentation files (README.md, CONTRIBUTING.md, etc.),
     parses them into memories, and optionally promotes to hot cache.
 
     This is ideal for quickly populating the hot cache when starting work
@@ -71,6 +67,7 @@ def bootstrap_project(
     - Binary files: Skipped with warning
     - All content already exists: Returns memories_skipped count
     """
+    storage = get_storage()
     from pathlib import Path
 
     root = Path(root_path).expanduser().resolve()
@@ -92,8 +89,8 @@ def bootstrap_project(
         file_paths = []
         rejected: list[str] = []
         for pattern in file_patterns:
-            candidate = (root / pattern).resolve()
-            if not candidate.is_relative_to(root):
+            candidate = root / pattern
+            if ".." in candidate.parts or not candidate.is_relative_to(root):
                 rejected.append(f"Path outside root_path rejected: {pattern}")
                 continue
             file_paths.append(candidate)
@@ -123,6 +120,7 @@ def bootstrap_project(
 
     result = storage.bootstrap_from_files(
         file_paths=file_paths,
+        root=root,
         memory_type=mem_type,
         promote_to_hot=promote_to_hot,
         tags=tags,

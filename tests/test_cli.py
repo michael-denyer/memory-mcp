@@ -66,7 +66,7 @@ class TestLogResponseCommand:
             memory_type=MemoryType.PATTERN,
             source=MemorySource.MINED,
         )
-        storage.log_injection(memory_id, resource="hot-cache", session_id="s1")
+        storage.log_injection(memory_id, resource="hot-cache", session_id="sess-auto-mark-test")
         storage.close()
 
         hook_input = self._hook_stdin(tmp_path, assistant_text="ran make deploy-staging")
@@ -140,7 +140,7 @@ class TestLogResponseCommand:
         memory_id, _ = storage.store_memory(
             "the deploy password hint is zebra-42", MemoryType.PROJECT
         )
-        storage.log_injection(memory_id, resource="hook", session_id="lane3")
+        storage.log_injection(memory_id, resource="hook", session_id="sess-auto-mark-test")
         storage.close()
 
         hook_input = self._hook_stdin(tmp_path, assistant_text="The hint is zebra-42, as I recall.")
@@ -155,7 +155,7 @@ class TestLogResponseCommand:
         try:
             with storage._connection() as conn:
                 used_rows = conn.execute(
-                    "SELECT memory_id FROM retrieval_events WHERE was_used = 1"
+                    "SELECT memory_id FROM injection_log WHERE credit = 'inferred'"
                 ).fetchall()
             recalled = [m.id for m in storage.get_recent_recalls()]
         finally:
