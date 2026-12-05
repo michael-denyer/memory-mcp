@@ -5,17 +5,22 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-
-import numpy as np
+import time
+from datetime import datetime
 
 from memory_mcp.logging import get_logger
 from memory_mcp.migrations import get_vector_schema
 from memory_mcp.models import AuditOperation, MemoryType, TrustReason
+from memory_mcp.scoring import ensure_utc, utc_now
 from memory_mcp.storage.audit import _record_audit, cleanup_old_audit_logs
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.hot_cache import demote_stale_hot_memories
-from memory_mcp.storage.injection_tracking import cleanup_old_injections
+from memory_mcp.storage.injection_tracking import (
+    cleanup_old_injections,
+    improve_hot_cache_from_injections,
+)
 from memory_mcp.storage.memory_crud import delete_memory
+from memory_mcp.storage.predictions import decay_old_sequences
 from memory_mcp.storage.retrieval import cleanup_old_retrieval_events
 from memory_mcp.storage.trust import adjust_trust
 
@@ -38,19 +43,88 @@ def analyze(db: Database) -> None:
         log.info("Database analyzed")
 
 
-def maintenance(db: Database) -> dict:
-    """Run full maintenance: vacuum, analyze, and auto-demote stale hot memories.
+def cleanup_old_injection_stamps(db: Database, retention_days: int = 7) -> int:
+    """Delete per-session injection stamp files older than retention_days."""
+    stamp_dir = db.db_path.parent / "injected"
+    if not stamp_dir.is_dir():
+        return 0
+    cutoff_ts = time.time() - retention_days * 86400
+    removed = 0
+    for entry in stamp_dir.iterdir():
+        if not entry.is_file():
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff_ts:
+                entry.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    if removed > 0:
+        log.info("Cleaned up {} old injection stamp file(s)", removed)
+    return removed
 
-    Returns stats including demoted count.
+
+def run_periodic_hook_maintenance(db: Database, min_interval_seconds: int = 3600) -> bool:
+    """Run Stop-hook maintenance at most once per min_interval_seconds.
+
+    Prevents the Stop hook from executing the O(N^2) injection co-occurrence
+    query on every single Claude turn while keeping stale demotion,
+    feedback promotion, and log retention automatic.
+    """
+    now = utc_now()
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT value FROM metadata WHERE key = 'last_hook_maintenance_at'"
+        ).fetchone()
+    if row and row["value"]:
+        try:
+            last_run = ensure_utc(datetime.fromisoformat(row["value"]))
+            if (now - last_run).total_seconds() < min_interval_seconds:
+                return False
+        except ValueError:
+            pass
+
+    demote_stale_hot_memories(
+        db,
+    )
+    improve_hot_cache_from_injections(db, dry_run=False)
+    cleanup_old_injections(db, retention_days=7)
+    cleanup_old_injection_stamps(db, retention_days=7)
+
+    with db.transaction() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO metadata (key, value)
+            VALUES ('last_hook_maintenance_at', ?)
+            """,
+            (now.isoformat(),),
+        )
+    return True
+
+
+def maintenance(db: Database) -> dict:
+    """Run full maintenance: demotion, retention cleanups, decay, vacuum, analyze.
+
+    Returns stats including demoted and cleaned counts.
     """
     with db._connection() as conn:
-        # Get size before
         size_before = os.path.getsize(db.db_path) if db.db_path.exists() else 0
 
-    # Auto-demote stale hot memories (if enabled)
     demoted_ids = demote_stale_hot_memories(
         db,
     )
+    injections_cleaned = cleanup_old_injections(db, retention_days=7)
+    retrieval_events_cleaned = cleanup_old_retrieval_events(db, days=90)
+    stale_cleanup = cleanup_stale_memories(
+        db,
+    )
+    sequences_decayed = decay_old_sequences(
+        db,
+    )
+    penalized_ids = penalize_low_utility_memories(
+        db,
+    )
+    stamps_cleaned = cleanup_old_injection_stamps(db, retention_days=7)
 
     cleanup_old_injections(
         db,
@@ -82,9 +156,14 @@ def maintenance(db: Database) -> dict:
         "schema_version": db.get_schema_version(),
         "auto_demoted_count": len(demoted_ids),
         "auto_demoted_ids": demoted_ids,
+        "injections_cleaned": injections_cleaned,
+        "retrieval_events_cleaned": retrieval_events_cleaned,
+        "stale_memories_deleted": stale_cleanup["total_deleted"],
+        "sequences_decayed": sequences_decayed,
+        "low_utility_penalized": len(penalized_ids),
+        "injection_stamps_cleaned": stamps_cleaned,
     }
 
-    # Record maintenance audit entry
     with db.transaction() as conn:
         _record_audit(
             db,
@@ -94,6 +173,12 @@ def maintenance(db: Database) -> dict:
                 {
                     "bytes_reclaimed": result["bytes_reclaimed"],
                     "demoted_count": len(demoted_ids),
+                    "injections_cleaned": injections_cleaned,
+                    "retrieval_events_cleaned": retrieval_events_cleaned,
+                    "stale_memories_deleted": stale_cleanup["total_deleted"],
+                    "sequences_decayed": sequences_decayed,
+                    "low_utility_penalized": len(penalized_ids),
+                    "injection_stamps_cleaned": stamps_cleaned,
                 }
             ),
         )
@@ -248,6 +333,8 @@ def rebuild_vectors(db: Database, batch_size: int = 100) -> dict:
 
 
 def _stage_vectors(db: Database, conn: sqlite3.Connection, batch_size: int) -> int:
+    import numpy as np
+
     total = 0
     with conn:
         rows = conn.execute("SELECT id, content FROM rebuild ORDER BY id")

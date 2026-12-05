@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from uuid import uuid4
 
-from memory_mcp.embeddings import content_hash
 from memory_mcp.logging import get_logger
-from memory_mcp.models import Memory
-from memory_mcp.scope import Scope
+from memory_mcp.models import Memory, content_hash
+from memory_mcp.scope import ALL_PROJECTS, Scope
+from memory_mcp.scoring import utc_now
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.feedback import credit, expose
 from memory_mcp.storage.hot_cache import cache_scope, get_promoted_memories
@@ -92,7 +92,7 @@ def cleanup_old_retrieval_events(db: Database, days: int = 90) -> int:
     Returns:
         Number of events deleted
     """
-    cutoff = (datetime.now() - timedelta(days=days)).isoformat()
+    cutoff = (utc_now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
     with db.transaction() as conn:
         cursor = conn.execute(
@@ -105,8 +105,12 @@ def cleanup_old_retrieval_events(db: Database, days: int = 90) -> int:
         return deleted
 
 
-def get_recent_recalls(db: Database, limit: int = 5, *, scope: Scope = Scope()) -> list[Memory]:
+def get_recent_recalls(
+    db: Database, limit: int = 5, project_id: str | None = None, *, scope: Scope = ALL_PROJECTS
+) -> list[Memory]:
     """Return recently used memories within the requested visibility."""
+    if project_id:
+        scope = cache_scope(db, project_id)
     predicate, params = scope.sql()
     with db._connection() as conn:
         rows = conn.execute(

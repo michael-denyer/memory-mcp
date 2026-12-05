@@ -6,7 +6,7 @@ stdout is reserved for the MCP protocol communication.
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from loguru import logger
@@ -97,7 +97,7 @@ class Metrics:
     def __init__(self) -> None:
         self._counters: dict[str, int] = {}
         self._gauges: dict[str, float] = {}
-        self._start_time = datetime.now(timezone.utc)
+        self._start_time = datetime.now(UTC)
 
     def increment(self, name: str, value: int = 1) -> None:
         """Increment a counter metric."""
@@ -117,7 +117,7 @@ class Metrics:
 
     def snapshot(self) -> dict[str, Any]:
         """Return all metrics as a dict snapshot."""
-        uptime = (datetime.now(timezone.utc) - self._start_time).total_seconds()
+        uptime = (datetime.now(UTC) - self._start_time).total_seconds()
         return {
             "uptime_seconds": round(uptime, 1),
             "counters": dict(self._counters),
@@ -128,7 +128,7 @@ class Metrics:
         """Reset all metrics (useful for testing)."""
         self._counters.clear()
         self._gauges.clear()
-        self._start_time = datetime.now(timezone.utc)
+        self._start_time = datetime.now(UTC)
 
 
 # Global metrics instance

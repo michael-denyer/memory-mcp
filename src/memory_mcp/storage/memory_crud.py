@@ -5,24 +5,27 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import datetime
-from typing import NamedTuple
-
-import numpy as np
+from typing import TYPE_CHECKING, NamedTuple
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import (
     AuditOperation,
+    Memory,
     MemorySource,
     MemoryType,
     RelationType,
 )
+from memory_mcp.redaction import redact_secrets
 from memory_mcp.scope import memory_key
+from memory_mcp.scoring import utc_now
 from memory_mcp.storage.audit import _record_audit
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.hot_cache import promote_to_hot
 from memory_mcp.storage.reader import get_memory
 from memory_mcp.storage.sessions import _track_project, _update_session_activity
+
+if TYPE_CHECKING:
+    import numpy as np
 
 log = get_logger("storage.memory_crud")
 
@@ -123,7 +126,7 @@ def _repeat(conn: sqlite3.Connection, key: str, tags: list[str]) -> Admission | 
 def classify_category(
     db: Database, content: str, embedding: np.ndarray | None = None
 ) -> str | None:
-    from memory_mcp.categories import infer_category
+    from memory_mcp.categorization import infer_category
 
     if db.settings.ml_classification_enabled:
         vector = embedding if embedding is not None else db._embedding_engine.embed(content)
@@ -214,6 +217,8 @@ def store_memory(
     # Defense-in-depth validation
     _validate_content(db, content)
     tags = _validate_tags(db, tags)
+    if db.settings.redact_secrets:
+        content = redact_secrets(content)
 
     hash_val = memory_key(project_id, content)
     with db.transaction() as conn:
@@ -253,7 +258,7 @@ def store_memory(
             return repeat
 
         db._validate_vector_space(conn)
-        extracted_at = datetime.now().isoformat() if source == MemorySource.MINED else None
+        extracted_at = utc_now().isoformat() if source == MemorySource.MINED else None
         cursor = conn.execute(
             """
             INSERT INTO memories (
@@ -310,6 +315,85 @@ def store_memory(
             raise ValidationError("Hot cache is full of pinned memories")
         _link_neighbors(db, conn, memory_id, embedding, project_id)
         return Admission(memory_id, True)
+
+
+def update_memory(
+    db: Database,
+    memory_id: int,
+    content: str | None = None,
+    tags: list[str] | None = None,
+    category: str | None = None,
+    memory_type: MemoryType | None = None,
+) -> Memory | None:
+    """Update an existing memory in place while preserving metadata and graph edges.
+
+    Returns the updated Memory, or None if memory_id does not exist.
+    Raises ValidationError if new content or tags fail validation.
+    """
+    existing = get_memory(db, memory_id)
+    if existing is None:
+        return None
+
+    new_content = content
+    new_embedding = None
+    new_hash = None
+    if new_content is not None:
+        _validate_content(db, new_content)
+        if db.settings.redact_secrets:
+            new_content = redact_secrets(new_content)
+        new_hash = memory_key(existing.project_id, new_content)
+        new_embedding = db._embedding_engine.embed(new_content)
+
+    validated_tags = _validate_tags(db, tags) if tags is not None else None
+
+    with db.transaction() as conn:
+        if new_hash is not None:
+            conflict = conn.execute(
+                "SELECT id FROM memories "
+                "WHERE (content_hash = ? OR content_hash GLOB ?) AND id != ?",
+                (new_hash, new_hash + ":*", memory_id),
+            ).fetchone()
+            if conflict is not None:
+                raise ValidationError(f"Content duplicates existing memory #{conflict['id']}")
+
+        updates: list[str] = []
+        params: list = []
+
+        if new_content is not None:
+            updates.extend(["content = ?", "content_hash = ?"])
+            params.extend([new_content, new_hash])
+        if category is not None:
+            updates.append("category = ?")
+            params.append(category)
+        if memory_type is not None:
+            updates.append("memory_type = ?")
+            params.append(memory_type.value)
+
+        if updates:
+            updates.append("last_accessed_at = CURRENT_TIMESTAMP")
+            params.append(memory_id)
+            conn.execute(
+                f"UPDATE memories SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+
+        if new_embedding is not None:
+            db._validate_vector_space(conn)
+            conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (memory_id,))
+            conn.execute(
+                "INSERT INTO memory_vectors (rowid, embedding) VALUES (?, ?)",
+                (memory_id, new_embedding.tobytes()),
+            )
+
+        if validated_tags is not None:
+            conn.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+            if validated_tags:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+                    [(memory_id, tag) for tag in validated_tags],
+                )
+
+    return get_memory(db, memory_id)
 
 
 def delete_memory(db: Database, memory_id: int) -> bool:

@@ -134,9 +134,8 @@ def bootstrap_from_files(
 
             if is_new:
                 memories_created += 1
-                if promote_to_hot:
-                    if promote(db, memory_id):
-                        hot_cache_promoted += 1
+                if promote_to_hot and promote(db, memory_id):
+                    hot_cache_promoted += 1
             else:
                 memories_skipped += 1
 
