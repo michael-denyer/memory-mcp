@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import AccessPattern, PredictionResult, PromotionSource
+from memory_mcp.scope import ALL_PROJECTS, Scope
 from memory_mcp.scoring import utc_now
 
 if TYPE_CHECKING:
@@ -49,31 +50,21 @@ class PredictionsMixin:
         self,
         memory_id: int,
         limit: int = 10,
+        *,
+        scope: Scope = ALL_PROJECTS,
     ) -> list[AccessPattern]:
         """Get learned access patterns from a memory.
 
         Returns patterns sorted by probability (count / total outgoing).
         """
         with self._connection() as conn:
-            # Get total outgoing count for this memory
-            total_row = conn.execute(
-                "SELECT SUM(count) FROM access_sequences WHERE from_memory_id = ?",
-                (memory_id,),
-            ).fetchone()
-            total = total_row[0] if total_row[0] else 0
-
-            if total == 0:
-                return []
-
+            predicate, params = scope.sql()
             rows = conn.execute(
-                """
-                SELECT from_memory_id, to_memory_id, count, last_seen
-                FROM access_sequences
-                WHERE from_memory_id = ?
-                ORDER BY count DESC
-                LIMIT ?
-                """,
-                (memory_id, limit),
+                f"""SELECT a.*, SUM(a.count) OVER () AS total
+                    FROM access_sequences a JOIN memories m ON m.id = a.to_memory_id
+                    WHERE a.from_memory_id = ? AND {predicate}
+                    ORDER BY a.count DESC, m.id LIMIT ?""",
+                (memory_id, *params, limit),
             ).fetchall()
 
             return [
@@ -81,7 +72,7 @@ class PredictionsMixin:
                     from_memory_id=row["from_memory_id"],
                     to_memory_id=row["to_memory_id"],
                     count=row["count"],
-                    probability=row["count"] / total,
+                    probability=row["count"] / row["total"],
                     last_seen=datetime.fromisoformat(row["last_seen"]),
                 )
                 for row in rows
@@ -93,6 +84,8 @@ class PredictionsMixin:
         threshold: float | None = None,
         limit: int | None = None,
         project_id: str | None = None,
+        *,
+        scope: Scope = ALL_PROJECTS,
     ) -> list[PredictionResult]:
         """Predict which memories might be needed after accessing memory_id.
 
@@ -111,7 +104,9 @@ class PredictionsMixin:
         threshold = threshold if threshold is not None else self.settings.prediction_threshold
         limit = limit if limit is not None else self.settings.max_predictions
 
-        patterns = self.get_access_patterns(memory_id, limit=limit * 3)
+        if project_id and self.settings.project_filter_hot_cache:
+            scope = Scope.project(project_id, self.settings.project_include_global)
+        patterns = self.get_access_patterns(memory_id, limit=limit, scope=scope)
 
         results: list[PredictionResult] = []
         for pattern in patterns:
@@ -119,15 +114,8 @@ class PredictionsMixin:
                 continue
 
             memory = self.get_memory(pattern.to_memory_id)
-            if memory is None:
+            if memory is None or not scope.contains(memory):
                 continue
-
-            if project_id and self.settings.project_filter_hot_cache:
-                allowed = memory.project_id == project_id or (
-                    self.settings.project_include_global and memory.project_id is None
-                )
-                if not allowed:
-                    continue
 
             results.append(
                 PredictionResult(
@@ -145,6 +133,8 @@ class PredictionsMixin:
     def warm_predicted_cache(
         self,
         memory_id: int,
+        *,
+        scope: Scope = ALL_PROJECTS,
     ) -> list[int]:
         """Pre-warm hot cache with predicted next memories.
 
@@ -153,7 +143,7 @@ class PredictionsMixin:
         if not self.settings.predictive_cache_enabled:
             return []
 
-        predictions = self.predict_next_memories(memory_id)
+        predictions = self.predict_next_memories(memory_id, scope=scope)
         promoted_ids: list[int] = []
 
         for pred in predictions:

@@ -20,6 +20,7 @@ from memory_mcp.models import (
     content_hash,
 )
 from memory_mcp.redaction import redact_secrets
+from memory_mcp.scope import Scope
 from memory_mcp.scoring import ensure_utc, utc_now
 
 if TYPE_CHECKING:
@@ -965,6 +966,16 @@ class MemoryCrudMixin:
                 (memory_id,),
             )
 
+    def list_scope(
+        self, project_id: str | None, memory_type: MemoryType | None, *, automatic: bool = False
+    ) -> Scope:
+        scope = (
+            Scope.project(project_id, self.settings.project_include_global)
+            if project_id or automatic
+            else Scope()
+        )
+        return Scope(scope.owners, (memory_type,) if memory_type else ())
+
     def list_memories(
         self,
         memory_type: MemoryType | None = None,
@@ -973,42 +984,17 @@ class MemoryCrudMixin:
         project_id: str | None = None,
         tag: str | None = None,
         category: str | None = None,
+        *,
+        automatic: bool = False,
     ) -> list[Memory]:
         """List memories with optional type, project, tag, and category filters."""
         with self._connection() as conn:
-            conditions = []
-            params: list = []
-            joins = ""
-
-            if memory_type:
-                conditions.append("m.memory_type = ?")
-                params.append(memory_type.value)
-
-            if project_id:
-                conditions.append("(m.project_id = ? OR m.project_id IS NULL)")
-                params.append(project_id)
-
-            if category:
-                conditions.append("m.category = ?")
-                params.append(category)
-
-            if tag:
-                joins = "JOIN memory_tags mt ON mt.memory_id = m.id"
-                conditions.append("mt.tag = ?")
-                params.append(tag)
-
-            where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-            params.extend([limit, offset])
-
+            scope = self.list_scope(project_id, memory_type, automatic=automatic)
+            predicate, params = scope.sql(tag, category)
             rows = conn.execute(
-                f"""
-                SELECT m.* FROM memories m
-                {joins}
-                {where_clause}
-                ORDER BY m.created_at DESC
-                LIMIT ? OFFSET ?
-                """,
-                params,
+                f"SELECT m.* FROM memories m WHERE {predicate} "
+                "ORDER BY created_at DESC, m.id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
             ).fetchall()
 
             return [self._row_to_memory(row, conn) for row in rows]
@@ -1020,33 +1006,11 @@ class MemoryCrudMixin:
         tag: str | None = None,
         category: str | None = None,
     ) -> int:
-        """Count memories matching optional filters."""
+        """Use the same selection as the list query."""
+        predicate, params = self.list_scope(project_id, memory_type).sql(tag, category)
         with self._connection() as conn:
-            conditions = []
-            params: list = []
-            joins = ""
-
-            if memory_type:
-                conditions.append("m.memory_type = ?")
-                params.append(memory_type.value)
-
-            if project_id:
-                conditions.append("(m.project_id = ? OR m.project_id IS NULL)")
-                params.append(project_id)
-
-            if category:
-                conditions.append("m.category = ?")
-                params.append(category)
-
-            if tag:
-                joins = "JOIN memory_tags mt ON mt.memory_id = m.id"
-                conditions.append("mt.tag = ?")
-                params.append(tag)
-
-            where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
             return conn.execute(
-                f"SELECT COUNT(*) FROM memories m {joins} {where_clause}",
-                params,
+                f"SELECT COUNT(*) FROM memories m WHERE {predicate}", params
             ).fetchone()[0]
 
     def get_memory_history(self, days: int = 30) -> list[dict]:

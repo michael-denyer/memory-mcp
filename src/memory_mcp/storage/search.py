@@ -16,6 +16,7 @@ from memory_mcp.models import (
     ScoreBreakdown,
     TrustReason,
 )
+from memory_mcp.scope import ALL_PROJECTS, Scope
 from memory_mcp.scoring import ensure_utc, utc_now
 
 log = get_logger("storage.search")
@@ -127,12 +128,7 @@ class SearchMixin:
         return min(1.0, access_count / max_access)
 
     def _get_fts_matches(
-        self,
-        query: str,
-        conn: sqlite3.Connection,
-        limit: int = 50,
-        memory_types: list[MemoryType] | None = None,
-        project_id: str | None = None,
+        self, query: str, conn: sqlite3.Connection, limit: int = 50, scope: Scope = ALL_PROJECTS
     ) -> dict[int, float]:
         """Get keyword matches from FTS5 with monotonic rank-based scores.
 
@@ -156,35 +152,17 @@ class SearchMixin:
 
         fts_query = " OR ".join(f'"{w}"' for w in escaped_words)
 
-        conditions = ["memory_fts MATCH ?"]
-        params: list = [fts_query]
-
-        if memory_types:
-            type_placeholders = ",".join("?" * len(memory_types))
-            conditions.append(f"m.memory_type IN ({type_placeholders})")
-            params.extend([t.value for t in memory_types])
-
-        if project_id:
-            if self.settings.project_include_global:
-                conditions.append("(m.project_id = ? OR m.project_id IS NULL)")
-            else:
-                conditions.append("m.project_id = ?")
-            params.append(project_id)
-
-        params.append(limit)
-        where_clause = " AND ".join(conditions)
-
         try:
+            predicate, params = scope.sql()
             rows = conn.execute(
                 f"""
-                SELECT memory_fts.rowid AS rowid, bm25(memory_fts) AS score
-                FROM memory_fts
-                JOIN memories m ON m.id = memory_fts.rowid
-                WHERE {where_clause}
+                SELECT memory_fts.rowid AS rowid, bm25(memory_fts) as score
+                FROM memory_fts JOIN memories m ON m.id=memory_fts.rowid
+                WHERE memory_fts MATCH ? AND {predicate}
                 ORDER BY bm25(memory_fts)
                 LIMIT ?
                 """,
-                params,
+                (fts_query, *params, limit),
             ).fetchall()
         except sqlite3.OperationalError:
             return {}
@@ -311,6 +289,8 @@ class SearchMixin:
         expand_relations: bool | None = None,
         project_id: str | None = None,
         read_only: bool = False,
+        *,
+        scope: Scope | None = None,
     ) -> RecallResult:
         """Semantic search with confidence gating and composite ranking.
 
@@ -374,44 +354,24 @@ class SearchMixin:
             """
 
             # Build WHERE conditions
-            conditions = []
-            params: list = [query_embedding.tobytes()]
-
+            scope = scope or (
+                Scope.project(project_id, self.settings.project_include_global)
+                if project_id
+                else Scope()
+            )
             if memory_types:
-                type_placeholders = ",".join("?" * len(memory_types))
-                conditions.append(f"m.memory_type IN ({type_placeholders})")
-                params.extend([t.value for t in memory_types])
-
-            # Project filtering: include project-specific + global (NULL project_id)
-            if project_id:
-                if self.settings.project_include_global:
-                    conditions.append("(m.project_id = ? OR m.project_id IS NULL)")
-                else:
-                    conditions.append("m.project_id = ?")
-                params.append(project_id)
-
-            # Build final query
-            where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-            query_sql = f"""
-                {base_select}
-                {where_clause}
-                ORDER BY distance ASC
-                LIMIT ?
-            """
-            params.append(effective_limit * 3)
-
-            rows = list(conn.execute(query_sql, params).fetchall())
+                scope = Scope(scope.owners, tuple(memory_types))
+            predicate, bindings = scope.sql()
+            query_sql = f"{base_select} WHERE {predicate} ORDER BY distance, m.id LIMIT ?"
+            params = (query_embedding.tobytes(), *bindings, effective_limit * 3)
+            rows = conn.execute(query_sql, params).fetchall()
 
             # Get FTS keyword matches for hybrid search and union FTS-only hits
             # so exact keyword/identifier matches outside vector top-K still surface.
             fts_matches: dict[int, float] = {}
             if self.settings.hybrid_search_enabled:
                 fts_matches = self._get_fts_matches(
-                    query,
-                    conn,
-                    limit=effective_limit * 3,
-                    memory_types=memory_types,
-                    project_id=project_id,
+                    query, conn, limit=effective_limit * 3, scope=scope
                 )
                 vec_ids = {row["id"] for row in rows}
                 fts_only_ids = [mid for mid in fts_matches if mid not in vec_ids]
@@ -566,7 +526,7 @@ class SearchMixin:
 
             # Auto-warm hot cache with predicted next memories (based on top result)
             if self.settings.predictive_cache_enabled and memories:
-                self.warm_predicted_cache(memories[0].id)
+                self.warm_predicted_cache(memories[0].id, scope=scope)
 
             # Auto-strengthen trust for high-similarity matches (confidence-weighted)
             if self.settings.trust_auto_strengthen_on_recall:
@@ -607,7 +567,7 @@ class SearchMixin:
             else self.settings.recall_expand_relations
         )
         if should_expand and memories:
-            memories = self.expand_via_relations(memories)
+            memories = self.expand_via_relations(memories, scope=scope)
 
         log.debug(
             "Recall query='{}' mode={} returned {} results (confidence={}, gated={})",
@@ -635,6 +595,8 @@ class SearchMixin:
         memories: list[Memory],
         max_per_memory: int | None = None,
         decay_factor: float | None = None,
+        *,
+        scope: Scope = ALL_PROJECTS,
     ) -> list[Memory]:
         """Expand recall results by traversing knowledge graph relations.
 
@@ -670,7 +632,7 @@ class SearchMixin:
             for related_memory, relation in related:
                 if added_count >= max_expansion:
                     break
-                if related_memory.id in seen_ids:
+                if related_memory.id in seen_ids or not scope.contains(related_memory):
                     continue
 
                 # Handle supersedes specially - if this memory supersedes another,
