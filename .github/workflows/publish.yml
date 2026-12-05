@@ -15,7 +15,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify release manifests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check versions and release tag
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python3 scripts/release.py --tag "$TAG"
+
   pypi:
+    needs: verify
     name: Publish to PyPI
     runs-on: ubuntu-latest
     permissions:
@@ -27,6 +41,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          enable-cache: false
 
       - name: Build package
         run: uv build
@@ -37,7 +53,7 @@ jobs:
   mcp-registry:
     name: Publish to MCP Registry
     needs: pypi
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       id-token: write # OIDC auth to the registry — no secret needed
       contents: read
@@ -62,12 +78,11 @@ jobs:
           echo "PyPI never served ${VERSION} after 5 minutes" >&2
           exit 1
 
-      - name: Install mcp-publisher
-        run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+      - name: Verify and install mcp-publisher
+        run: bash scripts/install-publisher.sh
 
       - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github-oidc
+        run: '"$RUNNER_TEMP/registry/mcp-publisher" login github-oidc'
 
       - name: Publish server to MCP Registry
-        run: ./mcp-publisher publish
+        run: '"$RUNNER_TEMP/registry/mcp-publisher" publish'
