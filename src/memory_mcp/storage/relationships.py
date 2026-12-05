@@ -319,3 +319,91 @@ class RelationshipsMixin:
                 "by_type": by_type,
                 "linked_memories": linked_memories,
             }
+
+    def get_memory_relationships_summary(
+        self, memory_id: int, snippet_length: int = 80
+    ) -> tuple[list[dict], list[dict]]:
+        """Return outgoing and incoming relationship summaries for a memory."""
+        with self._connection() as conn:
+            out_rows = conn.execute(
+                """
+                SELECT m.id AS other_id, m.content AS other_content, r.relation_type
+                FROM memory_relationships r
+                JOIN memories m ON m.id = r.to_memory_id
+                WHERE r.from_memory_id = ?
+                ORDER BY r.id
+                """,
+                (memory_id,),
+            ).fetchall()
+            in_rows = conn.execute(
+                """
+                SELECT m.id AS other_id, m.content AS other_content, r.relation_type
+                FROM memory_relationships r
+                JOIN memories m ON m.id = r.from_memory_id
+                WHERE r.to_memory_id = ?
+                ORDER BY r.id
+                """,
+                (memory_id,),
+            ).fetchall()
+
+        def shape(rows: list) -> list[dict]:
+            return [
+                {
+                    "id": row["other_id"],
+                    "snippet": (
+                        row["other_content"][:snippet_length] + "..."
+                        if len(row["other_content"]) > snippet_length
+                        else row["other_content"]
+                    ),
+                    "relation_type": row["relation_type"],
+                }
+                for row in rows
+            ]
+
+        return shape(out_rows), shape(in_rows)
+
+    def get_graph_data(self, limit: int = 100) -> dict:
+        """Return nodes and edges for knowledge graph visualization."""
+        with self._connection() as conn:
+            nodes_rows = conn.execute(
+                """
+                SELECT DISTINCT m.id, m.content, m.memory_type
+                FROM memories m
+                WHERE m.id IN (
+                    SELECT from_memory_id FROM memory_relationships
+                    UNION
+                    SELECT to_memory_id FROM memory_relationships
+                )
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+            edges_rows = conn.execute(
+                """
+                SELECT from_memory_id, to_memory_id, relation_type
+                FROM memory_relationships
+                LIMIT ?
+                """,
+                (limit * 2,),
+            ).fetchall()
+
+        nodes = [
+            {
+                "id": row["id"],
+                "label": row["content"][:40] + "..."
+                if len(row["content"]) > 40
+                else row["content"],
+                "type": row["memory_type"],
+            }
+            for row in nodes_rows
+        ]
+        edges = [
+            {
+                "from": row["from_memory_id"],
+                "to": row["to_memory_id"],
+                "type": row["relation_type"],
+            }
+            for row in edges_rows
+        ]
+        return {"nodes": nodes, "edges": edges}

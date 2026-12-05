@@ -5,7 +5,7 @@ description: >
   recall (0ms) and semantic search for everything else (~50ms). Automatically learns
   what you use and promotes it.
 allowed-tools: "mcp__memory__*"
-version: "0.6.0"
+version: "0.9.0"
 author: "Michael Denyer <https://github.com/michael-denyer>"
 license: "MIT"
 ---
@@ -39,9 +39,10 @@ mark_memory_used(id)
 | Tool | Purpose |
 |------|---------|
 | `remember(content, memory_type, tags)` | Store new memory |
+| `update_memory(memory_id, content, tags, category, memory_type)` | Edit a memory in place while preserving metadata and links |
 | `recall(query, mode, limit, expand_relations)` | Semantic search |
 | `forget(memory_id)` | Delete memory |
-| `list_memories(limit, offset)` | Browse all |
+| `list_memories(limit, offset, memory_type, tag, category)` | Browse stored memories |
 | `memory_stats()` | Overview stats |
 
 **Memory types**: `project`, `pattern`, `reference`, `conversation`, `episodic`
@@ -73,7 +74,7 @@ mark_memory_used(id)
 | `bootstrap_project(root_path)` | Seed from project documentation |
 | `db_maintenance()` | Vacuum, analyze, demote stale entries |
 
-These sixteen tools are the whole surface.
+These seventeen tools are the whole surface.
 
 ## MCP Resources
 
@@ -88,7 +89,7 @@ hooks are what put the hot cache in front of Claude.
 
 ## Auto-Promotion Rules
 
-A memory is promoted when its salience score reaches 0.5 and it has been accessed three times.
+A memory is promoted when its salience score reaches 0.5 or it has been accessed three times.
 Salience combines importance, trust, access count and recency. A memory is demoted after 14 days
 without access.
 

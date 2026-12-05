@@ -148,6 +148,10 @@ class Settings(BaseSettings):
     )
     max_recall_limit: int = Field(default=100, description="Maximum results per recall")
     max_tags: int = Field(default=20, description="Maximum tags per memory")
+    redact_secrets: bool = Field(
+        default=True,
+        description="Redact detected secrets before persisting memories",
+    )
 
     # Memory retention (days before archival, 0 = never expire)
     # These control auto-cleanup of old unused memories

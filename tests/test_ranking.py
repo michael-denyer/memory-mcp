@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from click.testing import CliRunner
@@ -14,7 +14,7 @@ def test_zero_trust_and_configured_decay(temp_settings):
     temp_settings.trust_decay_project_days = 30
     s = Storage(temp_settings)
     mid, _ = s.store_memory("a constraint", MemoryType.PROJECT, category="constraint")
-    age = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30)
+    age = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=30)
     with s.transaction() as conn:
         conn.execute("UPDATE memories SET created_at=? WHERE id=?", (age.isoformat(), mid))
     assert _compute_decayed_trust(s.get_memory(mid)) == pytest.approx(0.5, abs=0.001)

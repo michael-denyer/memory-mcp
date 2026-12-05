@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 
 from memory_mcp.logging import get_logger
 from memory_mcp.models import AccessPattern, PredictionResult, PromotionSource
-from memory_mcp.scope import Scope
+from memory_mcp.scope import ALL_PROJECTS, Scope
+from memory_mcp.scoring import utc_now
 
 if TYPE_CHECKING:
     pass
@@ -50,7 +51,7 @@ class PredictionsMixin:
         memory_id: int,
         limit: int = 10,
         *,
-        scope: Scope = Scope(),
+        scope: Scope = ALL_PROJECTS,
     ) -> list[AccessPattern]:
         """Get learned access patterns from a memory.
 
@@ -82,8 +83,9 @@ class PredictionsMixin:
         memory_id: int,
         threshold: float | None = None,
         limit: int | None = None,
+        project_id: str | None = None,
         *,
-        scope: Scope = Scope(),
+        scope: Scope = ALL_PROJECTS,
     ) -> list[PredictionResult]:
         """Predict which memories might be needed after accessing memory_id.
 
@@ -91,6 +93,7 @@ class PredictionsMixin:
             memory_id: The memory just accessed
             threshold: Minimum probability for prediction (default from settings)
             limit: Maximum predictions (default from settings)
+            project_id: Optional project scope filter for predicted memories
 
         Returns:
             List of predicted memories with probabilities.
@@ -101,6 +104,8 @@ class PredictionsMixin:
         threshold = threshold if threshold is not None else self.settings.prediction_threshold
         limit = limit if limit is not None else self.settings.max_predictions
 
+        if project_id and self.settings.project_filter_hot_cache:
+            scope = Scope.project(project_id, self.settings.project_include_global)
         patterns = self.get_access_patterns(memory_id, limit=limit, scope=scope)
 
         results: list[PredictionResult] = []
@@ -129,7 +134,7 @@ class PredictionsMixin:
         self,
         memory_id: int,
         *,
-        scope: Scope = Scope(),
+        scope: Scope = ALL_PROJECTS,
     ) -> list[int]:
         """Pre-warm hot cache with predicted next memories.
 
@@ -164,8 +169,8 @@ class PredictionsMixin:
         Reduces count by half for old sequences. Removes if count drops to 0.
         Returns number of sequences affected.
         """
-        cutoff = datetime.now() - timedelta(days=self.settings.sequence_decay_days)
-        # Use space-separated format to match SQLite CURRENT_TIMESTAMP
+        cutoff = utc_now() - timedelta(days=self.settings.sequence_decay_days)
+        # Use space-separated UTC format to match SQLite CURRENT_TIMESTAMP
         cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S")
 
         with self.transaction() as conn:

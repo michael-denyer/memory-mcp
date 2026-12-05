@@ -13,7 +13,7 @@ This project differentiates from generic memory servers (like mcp-memory-service
 
 2. **Salience-Based Promotion**
    - Unified salience score: importance + trust + access count + recency
-   - Auto-promote when salience ≥ 0.5 AND access count ≥ 3
+   - Auto-promote when salience ≥ 0.5 OR access count ≥ 3
    - Auto-demote after 14 days without access
    - Pin important memories to prevent auto-eviction
 
@@ -96,13 +96,12 @@ The CLI (`memory-mcp-cli`) and MCP tools power the plugin internally.
 
 ## Key Features by Version
 
-### v0.7.x (Current)
-- **Renamed resources for clarity**: `working-set` → `hot-cache`, `hot-cache` → `promoted-memories`
-- **Hot cache is primary injection**: Session-aware context (~10 items), printed by
-  `memory-mcp-cli hot-cache` from the `SessionStart` and `UserPromptSubmit` hooks
-- **Promoted memories backing store**: ~20 items, disabled by default
-- **Beads integration**: `import-beads` CLI command to seed memories from beads issues
-- **Dynamic versioning**: Version pulled from pyproject.toml via importlib.metadata
+### v0.9.0 (Current)
+- **Hook-injected hot cache**: `memory-mcp-cli hot-cache` runs on `SessionStart` (`--force`) and `UserPromptSubmit`, with per-session injection stamps under `<db_dir>/injected/`
+- **In-place memory edits**: `update_memory` MCP tool edits content, tags, category, or type without losing access stats or knowledge graph edges
+- **Single embedding backend**: `sentence-transformers` on every platform (configurable device via `MEMORY_MCP_EMBEDDING_DEVICE`)
+- **Secret redaction by default**: `MEMORY_MCP_REDACT_SECRETS=true` strips detected credentials before storage
+- **Dynamic versioning**: Version pulled from pyproject.toml lazily via importlib.metadata
 
 See [CHANGELOG.md](CHANGELOG.md) for full version history.
 

@@ -1,15 +1,17 @@
 """Core Storage class combining all mixins."""
 
+from __future__ import annotations
+
 import sqlite3
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import TYPE_CHECKING
 
 import sqlite_vec
 
 from memory_mcp.config import Settings, ensure_data_dir, get_settings
-from memory_mcp.embeddings import EmbeddingEngine, EmbeddingProvider
 from memory_mcp.logging import get_logger
 from memory_mcp.migrations import (
     SCHEMA,
@@ -35,6 +37,13 @@ from memory_mcp.storage.retrieval import RetrievalMixin
 from memory_mcp.storage.search import SearchMixin
 from memory_mcp.storage.sessions import SessionsMixin
 from memory_mcp.storage.trust import TrustMixin
+
+if TYPE_CHECKING:
+    from memory_mcp.embeddings import EmbeddingEngine as EmbeddingEngineType
+    from memory_mcp.embeddings import EmbeddingProvider
+
+# Resolved lazily on first embedding call; kept at module scope so tests can patch it.
+EmbeddingEngine: type[EmbeddingEngineType] | None = None
 
 log = get_logger("storage")
 
@@ -86,11 +95,16 @@ class Storage(
         """Settings-aware embedding engine, built on first use.
 
         Deferred so that SQL-only callers such as the hot-cache hook never pay
-        the model load.
+        the model or numpy import cost.
         """
         with self._lock:
             if self._embedding_engine_instance is None:
-                self._embedding_engine_instance = EmbeddingEngine(self.settings)
+                engine_cls = EmbeddingEngine
+                if engine_cls is None:
+                    from memory_mcp.embeddings import EmbeddingEngine as _EmbeddingEngine
+
+                    engine_cls = _EmbeddingEngine
+                self._embedding_engine_instance = engine_cls(self.settings)
             return self._embedding_engine_instance
 
     @property
