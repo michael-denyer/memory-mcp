@@ -34,13 +34,21 @@ def invalid_memory_type_error() -> dict:
     return error_response(f"Invalid memory_type. Use: {[t.value for t in MemoryType]}")
 
 
+def utc_now() -> datetime:
+    """Return current UTC time as a timezone-aware datetime."""
+    return datetime.now(timezone.utc)
+
+
+def ensure_utc(dt: datetime) -> datetime:
+    """Treat naive datetimes as UTC (matching SQLite CURRENT_TIMESTAMP)."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def format_age(created_at: datetime) -> str:
     """Format memory age as human-readable string."""
-    now = datetime.now(timezone.utc)
-    # Handle naive datetime (assume UTC) vs aware datetime
-    if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-    delta = now - created_at
+    delta = utc_now() - ensure_utc(created_at)
 
     if delta.days >= 365:
         years = delta.days // 365
@@ -1205,7 +1213,6 @@ def _compute_decayed_trust(memory: Memory) -> float:
         Decayed trust score (0.0 to 1.0)
     """
     import math
-    from datetime import datetime
 
     # Type-specific decay half-lives (days)
     # Mirrors settings defaults but simplified for helper context
@@ -1220,7 +1227,7 @@ def _compute_decayed_trust(memory: Memory) -> float:
 
     halflife = type_halflife_days.get(memory.memory_type, default_halflife)
     reference_time = memory.last_accessed_at if memory.last_accessed_at else memory.created_at
-    days_since_activity = (datetime.now() - reference_time).total_seconds() / 86400
+    days_since_activity = max(0.0, (utc_now() - ensure_utc(reference_time)).total_seconds() / 86400)
 
     # Base exponential decay
     base_decay = 2 ** (-days_since_activity / halflife)
@@ -1304,13 +1311,11 @@ def _get_staleness_indicator(memory: Memory) -> str | None:
     Returns:
         Staleness warning string or None if fresh
     """
-    from datetime import datetime
-
     # If never verified (no last_used_at), warn about it
     if not memory.last_used_at:
         return "never verified"
 
-    days_since_use = (datetime.now() - memory.last_used_at).days
+    days_since_use = max(0, (utc_now() - ensure_utc(memory.last_used_at)).days)
 
     # Stale thresholds by memory type
     # Transient types stale faster, durable types stale slower

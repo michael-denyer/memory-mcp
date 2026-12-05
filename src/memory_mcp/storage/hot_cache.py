@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from memory_mcp.helpers import ensure_utc, utc_now
 from memory_mcp.logging import get_logger, get_promotion_rejection_summary
 from memory_mcp.models import (
     AuditOperation,
@@ -357,7 +358,7 @@ class HotCacheMixin:
                 effective_demotion_days = int(base_demotion_days * multiplier)
 
                 # Check if stale based on effective threshold
-                days_since_access = (datetime.now() - last_activity).days
+                days_since_access = max(0, (utc_now() - ensure_utc(last_activity)).days)
                 if days_since_access >= effective_demotion_days:
                     stale_candidates.append(
                         (row["id"], category, effective_demotion_days, days_since_access)

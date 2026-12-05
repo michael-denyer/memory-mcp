@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from memory_mcp.helpers import utc_now
 from memory_mcp.logging import get_logger
 from memory_mcp.models import AccessPattern, PredictionResult, PromotionSource
 
@@ -91,6 +92,7 @@ class PredictionsMixin:
         memory_id: int,
         threshold: float | None = None,
         limit: int | None = None,
+        project_id: str | None = None,
     ) -> list[PredictionResult]:
         """Predict which memories might be needed after accessing memory_id.
 
@@ -98,6 +100,7 @@ class PredictionsMixin:
             memory_id: The memory just accessed
             threshold: Minimum probability for prediction (default from settings)
             limit: Maximum predictions (default from settings)
+            project_id: Optional project scope filter for predicted memories
 
         Returns:
             List of predicted memories with probabilities.
@@ -108,7 +111,7 @@ class PredictionsMixin:
         threshold = threshold if threshold is not None else self.settings.prediction_threshold
         limit = limit if limit is not None else self.settings.max_predictions
 
-        patterns = self.get_access_patterns(memory_id, limit=limit * 2)
+        patterns = self.get_access_patterns(memory_id, limit=limit * 3)
 
         results: list[PredictionResult] = []
         for pattern in patterns:
@@ -118,6 +121,13 @@ class PredictionsMixin:
             memory = self.get_memory(pattern.to_memory_id)
             if memory is None:
                 continue
+
+            if project_id and self.settings.project_filter_hot_cache:
+                allowed = memory.project_id == project_id or (
+                    self.settings.project_include_global and memory.project_id is None
+                )
+                if not allowed:
+                    continue
 
             results.append(
                 PredictionResult(
@@ -169,8 +179,8 @@ class PredictionsMixin:
         Reduces count by half for old sequences. Removes if count drops to 0.
         Returns number of sequences affected.
         """
-        cutoff = datetime.now() - timedelta(days=self.settings.sequence_decay_days)
-        # Use space-separated format to match SQLite CURRENT_TIMESTAMP
+        cutoff = utc_now() - timedelta(days=self.settings.sequence_decay_days)
+        # Use space-separated UTC format to match SQLite CURRENT_TIMESTAMP
         cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S")
 
         with self.transaction() as conn:

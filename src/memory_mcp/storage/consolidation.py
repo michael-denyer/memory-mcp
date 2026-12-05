@@ -24,62 +24,62 @@ class ConsolidationMixin:
         memory_type: MemoryType | None = None,
         threshold: float | None = None,
         min_cluster_size: int | None = None,
+        project_id: str | None = None,
     ) -> list[ConsolidationCluster]:
         """Find clusters of similar memories that could be consolidated.
 
-        Uses vector similarity to group near-duplicates.
-
-        Args:
-            memory_type: Optional filter by memory type
-            threshold: Similarity threshold (default from settings)
-            min_cluster_size: Minimum memories to form cluster (default from settings)
-
-        Returns:
-            List of ConsolidationCluster objects
+        Reads stored vectors from memory_vectors (falling back to embedding only
+        when a vector is missing), computes cosine similarity via matrix multiply,
+        never includes pinned memories in clusters, and never merges across
+        distinct projects.
         """
         threshold = threshold or self.settings.consolidation_threshold
         min_size = min_cluster_size or self.settings.consolidation_min_cluster_size
 
-        # Get all memories (optionally filtered)
+        conditions = ["is_pinned = 0"]
+        params: list = []
+        if memory_type:
+            conditions.append("memory_type = ?")
+            params.append(memory_type.value)
+        if project_id is not None:
+            conditions.append("project_id = ?")
+            params.append(project_id)
+
+        where_clause = "WHERE " + " AND ".join(conditions)
         with self._connection() as conn:
-            if memory_type:
-                rows = conn.execute(
-                    """
-                    SELECT id, content, access_count, is_hot, is_pinned
-                    FROM memories
-                    WHERE memory_type = ?
-                    ORDER BY access_count DESC
-                    """,
-                    (memory_type.value,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT id, content, access_count, is_hot, is_pinned
-                    FROM memories
-                    ORDER BY access_count DESC
-                    """
-                ).fetchall()
+            rows = conn.execute(
+                f"""
+                SELECT id, content, access_count, is_hot, project_id
+                FROM memories
+                {where_clause}
+                ORDER BY access_count DESC
+                """,
+                params,
+            ).fetchall()
 
         if len(rows) < min_size:
             return []
 
-        # Build similarity matrix using embeddings
         memory_ids = [r["id"] for r in rows]
-        contents = [r["content"] for r in rows]
+        contents = {r["id"]: r["content"] for r in rows}
         access_counts = {r["id"]: r["access_count"] for r in rows}
         is_hot = {r["id"]: r["is_hot"] for r in rows}
-        is_pinned = {r["id"]: r["is_pinned"] for r in rows}
+        project_ids = {r["id"]: r["project_id"] for r in rows}
 
-        # Get embeddings for all memories
-        embeddings = []
-        for content in contents:
-            emb = self._embedding_engine.embed(content)
-            embeddings.append(emb)
+        # Reuse persisted vectors; embed only memories missing a stored vector
+        stored_embeddings = self.get_embeddings_for_memories(memory_ids)
+        missing_ids = [mid for mid in memory_ids if mid not in stored_embeddings]
+        if missing_ids:
+            computed = self._embedding_engine.embed_batch([contents[mid] for mid in missing_ids])
+            for mid, emb in zip(missing_ids, computed):
+                stored_embeddings[mid] = emb
 
-        embeddings_array = np.array(embeddings)
+        matrix = np.vstack([stored_embeddings[mid] for mid in memory_ids]).astype(np.float32)
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+        safe_norms = np.where(norms > 0, norms, 1.0)
+        normed = matrix / safe_norms
+        sim_matrix = normed @ normed.T
 
-        # Find clusters using greedy approach
         clusters: list[ConsolidationCluster] = []
         assigned: set[int] = set()
 
@@ -87,41 +87,28 @@ class ConsolidationMixin:
             if mem_id in assigned:
                 continue
 
-            # Skip pinned memories as cluster seeds
-            if is_pinned.get(mem_id):
-                continue
-
-            # Find similar memories
             cluster_members = [mem_id]
             similarities = []
+            seed_project = project_ids[mem_id]
 
             for j, other_id in enumerate(memory_ids):
                 if i == j or other_id in assigned:
                     continue
+                if project_ids[other_id] != seed_project:
+                    continue
 
-                # Compute cosine similarity
-                norm_i = np.linalg.norm(embeddings_array[i])
-                norm_j = np.linalg.norm(embeddings_array[j])
-                if norm_i > 0 and norm_j > 0:
-                    sim = float(
-                        np.dot(embeddings_array[i], embeddings_array[j]) / (norm_i * norm_j)
-                    )
-                else:
-                    sim = 0.0
-
+                sim = float(sim_matrix[i, j])
                 if sim >= threshold:
                     cluster_members.append(other_id)
                     similarities.append(sim)
 
             if len(cluster_members) >= min_size:
-                # Get tags for all members
                 all_tags: set[str] = set()
                 for mid in cluster_members:
                     memory = self.get_memory(mid)
                     if memory:
                         all_tags.update(memory.tags)
 
-                # Choose representative: prefer hot, then highest access count
                 representative = max(
                     cluster_members,
                     key=lambda mid: (is_hot.get(mid, 0), access_counts.get(mid, 0)),
@@ -181,31 +168,96 @@ class ConsolidationMixin:
                     (cluster.representative_id, tag),
                 )
 
-            # Update access count to reflect combined usage
+            # Sum retrieved_count and used_count across merged members
+            placeholders = ",".join("?" * len(cluster.member_ids))
+            agg = conn.execute(
+                f"""
+                SELECT COALESCE(SUM(retrieved_count), 0) AS total_retrieved,
+                       COALESCE(SUM(used_count), 0) AS total_used
+                FROM memories
+                WHERE id IN ({placeholders})
+                """,
+                cluster.member_ids,
+            ).fetchone()
+            total_retrieved = agg["total_retrieved"]
+            total_used = agg["total_used"]
+            new_utility = min(1.0, (total_used + 1) / (total_retrieved + 4))
+
+            # Update representative with combined usage stats
             conn.execute(
                 """
                 UPDATE memories
                 SET access_count = ?,
+                    retrieved_count = ?,
+                    used_count = ?,
+                    utility_score = ?,
                     last_accessed_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (cluster.total_access_count, cluster.representative_id),
+                (
+                    cluster.total_access_count,
+                    total_retrieved,
+                    total_used,
+                    new_utility,
+                    cluster.representative_id,
+                ),
             )
 
+            # Repoint knowledge graph edges from merged members to representative
+            # before deleting members (otherwise ON DELETE CASCADE drops them).
+            non_rep_ids = [mid for mid in cluster.member_ids if mid != cluster.representative_id]
+            for member_id in non_rep_ids:
+                out_edges = conn.execute(
+                    """
+                    SELECT to_memory_id, relation_type
+                    FROM memory_relationships
+                    WHERE from_memory_id = ?
+                    """,
+                    (member_id,),
+                ).fetchall()
+                for edge in out_edges:
+                    target_id = edge["to_memory_id"]
+                    if target_id != cluster.representative_id and target_id not in non_rep_ids:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO memory_relationships
+                                (from_memory_id, to_memory_id, relation_type)
+                            VALUES (?, ?, ?)
+                            """,
+                            (cluster.representative_id, target_id, edge["relation_type"]),
+                        )
+
+                in_edges = conn.execute(
+                    """
+                    SELECT from_memory_id, relation_type
+                    FROM memory_relationships
+                    WHERE to_memory_id = ?
+                    """,
+                    (member_id,),
+                ).fetchall()
+                for edge in in_edges:
+                    source_id = edge["from_memory_id"]
+                    if source_id != cluster.representative_id and source_id not in non_rep_ids:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO memory_relationships
+                                (from_memory_id, to_memory_id, relation_type)
+                            VALUES (?, ?, ?)
+                            """,
+                            (source_id, cluster.representative_id, edge["relation_type"]),
+                        )
+
             # Delete non-representative members
-            for member_id in cluster.member_ids:
-                if member_id != cluster.representative_id:
-                    # Delete vectors
-                    conn.execute(
-                        "DELETE FROM memory_vectors WHERE rowid = ?",
-                        (member_id,),
-                    )
-                    # Delete memory
-                    conn.execute(
-                        "DELETE FROM memories WHERE id = ?",
-                        (member_id,),
-                    )
-                    deleted_ids.append(member_id)
+            for member_id in non_rep_ids:
+                conn.execute(
+                    "DELETE FROM memory_vectors WHERE rowid = ?",
+                    (member_id,),
+                )
+                conn.execute(
+                    "DELETE FROM memories WHERE id = ?",
+                    (member_id,),
+                )
+                deleted_ids.append(member_id)
 
             # Record in audit log
             self._record_audit(
@@ -239,16 +291,10 @@ class ConsolidationMixin:
     def preview_consolidation(
         self,
         memory_type: MemoryType | None = None,
+        project_id: str | None = None,
     ) -> dict:
-        """Preview what consolidation would do without making changes.
-
-        Args:
-            memory_type: Optional filter by memory type
-
-        Returns:
-            Preview of consolidation results
-        """
-        clusters = self.find_consolidation_clusters(memory_type=memory_type)
+        """Preview what consolidation would do without making changes."""
+        clusters = self.find_consolidation_clusters(memory_type=memory_type, project_id=project_id)
 
         total_memories = sum(len(c.member_ids) for c in clusters)
         memories_to_delete = sum(len(c.member_ids) - 1 for c in clusters)
@@ -275,20 +321,13 @@ class ConsolidationMixin:
         self,
         memory_type: MemoryType | None = None,
         dry_run: bool = False,
+        project_id: str | None = None,
     ) -> dict:
-        """Run consolidation on all eligible clusters.
-
-        Args:
-            memory_type: Optional filter by memory type
-            dry_run: If True, only preview without making changes
-
-        Returns:
-            Consolidation results
-        """
+        """Run consolidation on all eligible clusters."""
         if dry_run:
-            return self.preview_consolidation(memory_type=memory_type)
+            return self.preview_consolidation(memory_type=memory_type, project_id=project_id)
 
-        clusters = self.find_consolidation_clusters(memory_type=memory_type)
+        clusters = self.find_consolidation_clusters(memory_type=memory_type, project_id=project_id)
 
         results: dict = {
             "clusters_processed": 0,
