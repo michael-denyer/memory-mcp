@@ -133,9 +133,8 @@ class BootstrapMixin:
 
                 if is_new:
                     memories_created += 1
-                    if promote_to_hot:
-                        if self.promote_to_hot(memory_id):
-                            hot_cache_promoted += 1
+                    if promote_to_hot and self.promote_to_hot(memory_id):
+                        hot_cache_promoted += 1
                 else:
                     memories_skipped += 1
 

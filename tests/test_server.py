@@ -1,5 +1,7 @@
 """Tests for server module - tools and resources."""
 
+from datetime import UTC
+
 import pytest
 
 from memory_mcp.config import Settings
@@ -487,12 +489,12 @@ class TestLoggingConfiguration:
     def test_json_serializer_handles_datetime(self):
         """JSON serializer handles datetime objects."""
         import json
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         from memory_mcp.logging import json_serializer
 
         record = {
-            "time": datetime.now(timezone.utc),
+            "time": datetime.now(UTC),
             "level": type("Level", (), {"name": "INFO"})(),
             "extra": {"name": "test"},
             "name": "test_module",
@@ -546,61 +548,61 @@ class TestContextShaping:
 
     def test_format_age_just_now(self):
         """format_age returns 'just now' for very recent times."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from memory_mcp.helpers import format_age
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         recent = now - timedelta(seconds=30)
         assert format_age(recent) == "just now"
 
     def test_format_age_hours(self):
         """format_age returns hours for recent times."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from memory_mcp.helpers import format_age
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         hours_ago = now - timedelta(hours=5)
         assert format_age(hours_ago) == "5 hours"
 
     def test_format_age_days(self):
         """format_age returns days for multi-day times."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from memory_mcp.helpers import format_age
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         days_ago = now - timedelta(days=3)
         assert format_age(days_ago) == "3 days"
 
     def test_format_age_weeks(self):
         """format_age returns weeks for multi-week times."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from memory_mcp.helpers import format_age
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         weeks_ago = now - timedelta(days=14)
         assert format_age(weeks_ago) == "2 weeks"
 
     def test_format_age_months(self):
         """format_age returns months for multi-month times."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from memory_mcp.helpers import format_age
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         months_ago = now - timedelta(days=60)
         assert format_age(months_ago) == "2 months"
 
     def test_format_age_years(self):
         """format_age returns years for multi-year times."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from memory_mcp.helpers import format_age
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         years_ago = now - timedelta(days=400)
         assert format_age(years_ago) == "1 year"
 
@@ -829,13 +831,14 @@ class TestRegisteredTools:
     """Tests for the MCP tool surface."""
 
     def test_registered_tool_names_are_exactly_the_kept_set(self):
-        """The server registers only the sixteen supported tools."""
+        """The server registers only the seventeen supported tools."""
         import asyncio
 
         from memory_mcp.server import mcp
 
         expected = {
             "remember",
+            "update_memory",
             "recall",
             "forget",
             "list_memories",

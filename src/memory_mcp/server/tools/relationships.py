@@ -1,6 +1,6 @@
 """Relationship tools: link_memories, get_related_memories."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -13,6 +13,11 @@ from memory_mcp.responses import (
 )
 from memory_mcp.server.app import get_storage
 from memory_mcp.storage import RelationType
+
+RelationTypeLiteral = Literal[
+    "relates_to", "depends_on", "supersedes", "refines", "contradicts", "elaborates", "mentions"
+]
+DirectionLiteral = Literal["outgoing", "incoming", "both"]
 
 
 def parse_relation_type(relation_type: str) -> RelationType | None:
@@ -32,7 +37,7 @@ def link_memories(
     from_memory_id: Annotated[int, Field(description="Source memory ID")],
     to_memory_id: Annotated[int, Field(description="Target memory ID")],
     relation_type: Annotated[
-        str,
+        RelationTypeLiteral,
         Field(
             description=(
                 "Relationship type: 'relates_to' (general), 'depends_on' (prerequisite), "
@@ -71,11 +76,11 @@ def link_memories(
 def get_related_memories(
     memory_id: Annotated[int, Field(description="Memory ID to find relationships for")],
     relation_type: Annotated[
-        str | None,
+        RelationTypeLiteral | None,
         Field(description="Filter by relation type"),
     ] = None,
     direction: Annotated[
-        str,
+        DirectionLiteral,
         Field(
             description=(
                 "Direction: 'outgoing' (from this memory), "

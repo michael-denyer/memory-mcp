@@ -230,3 +230,19 @@ class EmbeddingClassifier:
 def get_classifier(provider: EmbeddingProvider) -> EmbeddingClassifier:
     """Build a classifier in the supplied provider's vector space."""
     return EmbeddingClassifier(provider)
+
+
+def hybrid_classify_category(
+    content: str,
+    embedding: np.ndarray | None = None,
+    provider: EmbeddingProvider | None = None,
+    ml_threshold: float = 0.40,
+) -> str | None:
+    from memory_mcp.categorization import infer_category
+
+    if provider is not None:
+        vector = embedding if embedding is not None else provider.embed(content)
+        category = get_classifier(provider).classify(vector, ml_threshold)
+        if category is not None:
+            return category
+    return infer_category(content)

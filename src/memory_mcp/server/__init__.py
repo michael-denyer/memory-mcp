@@ -37,6 +37,7 @@ def create_server(storage: Storage | None = None) -> FastMCP:
     server.tool(cold_storage.memory_stats)
     server.tool(cold_storage.recall)
     server.tool(cold_storage.remember)
+    server.tool(cold_storage.update_memory)
     server.tool(hot_cache.demote)
     server.tool(hot_cache.hot_cache_status)
     server.tool(hot_cache.pin)

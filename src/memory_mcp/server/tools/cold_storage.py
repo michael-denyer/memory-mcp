@@ -1,6 +1,6 @@
-"""Cold storage tools: remember, recall, forget, list_memories, memory_stats."""
+"""Cold storage tools: remember, update_memory, recall, forget, list_memories, memory_stats."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -27,7 +27,10 @@ from memory_mcp.server.app import (
     get_storage,
     log,
 )
-from memory_mcp.storage import MemorySource, MemoryType, RecallMode
+from memory_mcp.storage import MemorySource, MemoryType, RecallMode, ValidationError
+
+MemoryTypeLiteral = Literal["project", "pattern", "reference", "conversation", "episodic"]
+RecallModeLiteral = Literal["precision", "balanced", "exploratory"]
 
 
 def parse_recall_mode(mode: str | None) -> RecallMode | None:
@@ -75,7 +78,7 @@ def build_recall_response(
 def remember(
     content: Annotated[str, Field(description="The content to remember")],
     memory_type: Annotated[
-        str,
+        MemoryTypeLiteral,
         Field(
             description=(
                 "Type: 'project' (project facts), 'pattern' (code patterns), "
@@ -166,10 +169,64 @@ def remember(
         )
 
 
+def update_memory(
+    memory_id: Annotated[int, Field(description="ID of the memory to update")],
+    content: Annotated[
+        str | None, Field(description="Replacement content (re-embeds and preserves metadata)")
+    ] = None,
+    tags: Annotated[
+        list[str] | None, Field(description="Replacement tag list (omit to keep existing tags)")
+    ] = None,
+    category: Annotated[str | None, Field(description="New subcategory")] = None,
+    memory_type: Annotated[MemoryTypeLiteral | None, Field(description="New memory type")] = None,
+) -> dict:
+    """Update a memory in place while preserving access counts, trust, hot status, and links."""
+    storage = get_storage()
+    settings = storage.settings
+    if content is None and tags is None and category is None and memory_type is None:
+        return error_response("Provide at least one field to update")
+
+    if content is not None:
+        if not content.strip():
+            return error_response("Content cannot be empty")
+        if len(content) > settings.max_content_length:
+            return error_response(
+                f"Content too long ({len(content)} chars). Max: {settings.max_content_length}"
+            )
+
+    if tags is not None and len(tags) > settings.max_tags:
+        return error_response(f"Too many tags ({len(tags)}). Max: {settings.max_tags}")
+
+    parsed_type = None
+    if memory_type is not None:
+        parsed_type = parse_memory_type(memory_type)
+        if parsed_type is None:
+            return invalid_memory_type_error()
+
+    try:
+        updated = storage.update_memory(
+            memory_id=memory_id,
+            content=content,
+            tags=tags,
+            category=category,
+            memory_type=parsed_type,
+        )
+    except ValidationError as exc:
+        return error_response(str(exc))
+
+    if updated is None:
+        return error_response(f"Memory #{memory_id} not found")
+
+    return success_response(
+        f"Updated memory #{memory_id}",
+        memory=memory_to_response(updated).model_dump(),
+    )
+
+
 def recall(
     query: Annotated[str, Field(description="Search query for semantic similarity")],
     mode: Annotated[
-        str | None,
+        RecallModeLiteral | None,
         Field(
             description=(
                 "Recall mode: 'precision' (high threshold, few results), "
@@ -182,7 +239,8 @@ def recall(
         float | None, Field(description="Min similarity (overrides mode default)")
     ] = None,
     memory_type: Annotated[
-        str | None, Field(description="Filter by type: project, pattern, reference")
+        MemoryTypeLiteral | None,
+        Field(description="Filter by type: project, pattern, reference, conversation, or episodic"),
     ] = None,
     include_related: Annotated[
         bool,
@@ -330,11 +388,16 @@ def forget(
 def list_memories(
     limit: Annotated[int, Field(description="Maximum results")] = 20,
     offset: Annotated[int, Field(description="Skip first N results")] = 0,
-    memory_type: Annotated[str | None, Field(description="Filter by type")] = None,
+    memory_type: Annotated[MemoryTypeLiteral | None, Field(description="Filter by type")] = None,
+    tag: Annotated[str | None, Field(description="Filter by exact tag")] = None,
+    category: Annotated[str | None, Field(description="Filter by category")] = None,
+    include_all_projects: Annotated[
+        bool, Field(description="If true, list across all projects instead of current project")
+    ] = False,
 ) -> list[MemoryResponse] | dict:
-    """List stored memories with pagination."""
-    # Validate pagination parameters
+    """List stored memories with pagination and optional filters."""
     storage = get_storage()
+    settings = storage.settings
     if offset < 0:
         return error_response("offset must be >= 0")
     if limit < 1:
@@ -346,7 +409,22 @@ def list_memories(
         if mem_type is None:
             return invalid_memory_type_error()
 
-    memories = storage.list_memories(limit=limit, offset=offset, memory_type=mem_type)
+    project_id = (
+        None
+        if include_all_projects or not settings.project_filter_recall
+        else get_auto_project_id()
+    )
+    memories = storage.list_memories(
+        limit=limit,
+        offset=offset,
+        memory_type=mem_type,
+        project_id=project_id,
+        automatic=not include_all_projects
+        and settings.project_filter_recall
+        and settings.project_awareness_enabled,
+        tag=tag,
+        category=category,
+    )
     return [memory_to_response(m) for m in memories]
 
 
