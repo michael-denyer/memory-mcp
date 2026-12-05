@@ -19,6 +19,7 @@ from memory_mcp.models import (
     PromotionSource,
     RelationType,
 )
+from memory_mcp.scope import Scope
 
 log = get_logger("storage.memory_crud")
 
@@ -786,6 +787,14 @@ class MemoryCrudMixin:
                 (memory_id,),
             )
 
+    def list_scope(self, project_id: str | None, memory_type: MemoryType | None) -> Scope:
+        scope = (
+            Scope.project(project_id, self.settings.project_include_global)
+            if project_id
+            else Scope()
+        )
+        return Scope(scope.owners, (memory_type,) if memory_type else ())
+
     def list_memories(
         self,
         memory_type: MemoryType | None = None,
@@ -802,28 +811,12 @@ class MemoryCrudMixin:
             project_id: Filter by project (includes global memories with NULL project_id)
         """
         with self._connection() as conn:
-            conditions = []
-            params: list = []
-
-            if memory_type:
-                conditions.append("memory_type = ?")
-                params.append(memory_type.value)
-
-            if project_id:
-                conditions.append("(project_id = ? OR project_id IS NULL)")
-                params.append(project_id)
-
-            where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-            params.extend([limit, offset])
-
+            scope = self.list_scope(project_id, memory_type)
+            predicate, params = scope.sql()
             rows = conn.execute(
-                f"""
-                SELECT * FROM memories
-                {where_clause}
-                ORDER BY created_at DESC
-                LIMIT ? OFFSET ?
-                """,
-                params,
+                f"SELECT m.* FROM memories m WHERE {predicate} "
+                "ORDER BY created_at DESC, m.id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
             ).fetchall()
 
             return [self._row_to_memory(row, conn) for row in rows]

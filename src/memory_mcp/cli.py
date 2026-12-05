@@ -81,7 +81,8 @@ def _print_hot_cache(force: bool) -> None:
 
     storage = Storage(settings)
     try:
-        memories = storage.get_hot_cache(project_id=get_current_project_id())
+        project_id = get_current_project_id() if settings.project_awareness_enabled else None
+        memories = storage.get_hot_cache(scope=storage.cache_scope(project_id, automatic=True))
         if not memories:
             return
 
@@ -102,7 +103,7 @@ def _print_hot_cache(force: bool) -> None:
             memory_ids=[m.id for m in memories],
             resource="hook",
             session_id=session_id,
-            project_id=get_current_project_id(),
+            project_id=project_id,
         )
     finally:
         storage.close()

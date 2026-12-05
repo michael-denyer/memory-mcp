@@ -17,6 +17,7 @@ from memory_mcp.responses import (
     relation_to_response,
     success_response,
 )
+from memory_mcp.scope import Scope
 from memory_mcp.server.app import (
     build_ranking_factors,
     format_memories_for_llm,
@@ -245,6 +246,13 @@ def recall(
     # Get current project for project-aware recall (if enabled)
     project_id = get_auto_project_id() if settings.project_filter_recall else None
 
+    scope = (
+        Scope.project(project_id, settings.project_include_global)
+        if settings.project_filter_recall and settings.project_awareness_enabled
+        else Scope()
+    )
+    scope = Scope(scope.owners, tuple(memory_types or ()))
+
     log.info(
         "recall() called: query='{}' mode={} limit={} threshold={} project={}",
         query[:50],
@@ -264,6 +272,7 @@ def recall(
         mode=recall_mode,
         memory_types=memory_types,
         expand_relations=expand_relations,
+        scope=scope,
         project_id=project_id,
     )
     elapsed_ms = (time.perf_counter() - start_time) * 1000
@@ -313,7 +322,7 @@ def recall(
         for memory in result.memories[:3]:  # Only top 3 to limit response size
             related = storage.get_related(memory.id)
             for rel_memory, relation in related:
-                if rel_memory.id not in seen_ids:
+                if rel_memory.id not in seen_ids and scope.contains(rel_memory):
                     seen_ids.add(rel_memory.id)
                     related_list.append(
                         RelatedMemoryResponse(

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from memory_mcp.embeddings import content_hash
 from memory_mcp.logging import get_logger
 from memory_mcp.models import Memory
+from memory_mcp.scope import Scope
 
 if TYPE_CHECKING:
     pass
@@ -178,100 +179,42 @@ class RetrievalMixin:
                 log.info("Cleaned up {} old retrieval events (>{} days)", deleted, days)
             return deleted
 
-    def get_recent_recalls(self, limit: int = 5) -> list[Memory]:
-        """Get memories from recent recall operations.
-
-        Args:
-            limit: Maximum memories to return
-
-        Returns:
-            List of recently recalled memories (most recent first)
-        """
+    def get_recent_recalls(self, limit: int = 5, *, scope: Scope = Scope()) -> list[Memory]:
+        """Return recently used memories within the requested visibility."""
+        predicate, params = scope.sql()
         with self._connection() as conn:
             rows = conn.execute(
-                """
-                SELECT m.*
-                FROM memories m
-                INNER JOIN (
-                    SELECT DISTINCT memory_id, MAX(created_at) as last_used
-                    FROM retrieval_events
-                    WHERE was_used = 1
-                    GROUP BY memory_id
-                    ORDER BY last_used DESC
-                    LIMIT ?
-                ) r ON m.id = r.memory_id
-                ORDER BY r.last_used DESC
-                """,
-                (limit,),
+                f"""SELECT m.* FROM retrieval_events r JOIN memories m ON m.id = r.memory_id
+                    WHERE r.was_used = 1 AND {predicate}
+                    GROUP BY m.id ORDER BY MAX(r.created_at) DESC, MAX(r.id) DESC LIMIT ?""",
+                (*params, limit),
             ).fetchall()
-
             return [self._row_to_memory(row, conn) for row in rows]
 
-    def get_hot_cache(self, project_id: str | None = None) -> list[Memory]:
-        """Get the hot cache: recent recalls + predictions + top promoted items.
-
-        Combines:
-        1. Recently recalled memories (from retrieval_events with was_used=1)
-        2. Predicted next memories (from access patterns)
-        3. Top salience promoted memories (to fill remaining slots)
-
-        Args:
-            project_id: Restrict the promoted slots to this project and the
-                global memories. None returns every promoted memory.
-
-        Returns:
-            List of memories for the hot cache, capped at hot_cache_max_items
-        """
+    def get_hot_cache(
+        self, project_id: str | None = None, *, scope: Scope | None = None
+    ) -> list[Memory]:
+        """Combine recent uses, predictions and promoted items in priority order."""
         if not self.settings.hot_cache_enabled:
             return []
+        scope = scope or self.cache_scope(project_id)
+        limit = self.settings.hot_cache_max_items
+        recent = self.get_recent_recalls(self.settings.hot_cache_recent_recalls_limit, scope=scope)
 
-        max_items = self.settings.hot_cache_max_items
-        seen_ids: set[int] = set()
-        hot_cache: list[Memory] = []
+        def candidates():
+            yield from recent
+            for memory in recent[:3]:
+                predictions = self.predict_next_memories(
+                    memory.id, limit=self.settings.hot_cache_predictions_limit, scope=scope
+                )
+                yield from (p.memory for p in predictions)
+            promoted = self.get_promoted_memories(scope=scope)
+            yield from sorted(promoted, key=lambda m: m.salience_score or 0, reverse=True)
 
-        def add_memory(memory: Memory) -> bool:
-            """Add memory to hot cache if not seen and not full. Returns True if added."""
-            if memory.id not in seen_ids and len(hot_cache) < max_items:
-                hot_cache.append(memory)
-                seen_ids.add(memory.id)
-                return True
-            return False
-
-        # 1. Recent recalls (most valuable - user actually used these)
-        recent_recalls = self.get_recent_recalls(limit=self.settings.hot_cache_recent_recalls_limit)
-        for memory in recent_recalls:
-            add_memory(memory)
-
-        # 2. Predictions based on recent recalls (use top 3 as seeds)
-        pred_limit = self.settings.hot_cache_predictions_limit
-        for memory in recent_recalls[:3]:
-            if len(hot_cache) >= max_items:
+        selected: dict[int, Memory] = {}
+        for memory in candidates():
+            if scope.contains(memory):
+                selected.setdefault(memory.id, memory)
+            if len(selected) >= limit:
                 break
-            for pred in self.predict_next_memories(memory.id, limit=pred_limit):
-                add_memory(pred.memory)
-
-        # 3. Fill with top salience promoted memories
-        if len(hot_cache) < max_items:
-            promoted = self._get_promoted_by_salience(project_id=project_id)
-            for memory in promoted:
-                add_memory(memory)
-
-        log.debug(
-            "Hot cache: {} recent recalls, {} total items",
-            len(recent_recalls),
-            len(hot_cache),
-        )
-        return hot_cache
-
-    def _get_promoted_by_salience(self, project_id: str | None = None) -> list[Memory]:
-        """Get promoted memories sorted by salience score (highest first)."""
-        promoted = self.get_promoted_memories(project_id=project_id)
-        for memory in promoted:
-            memory.salience_score = self._compute_salience_score(
-                importance_score=memory.importance_score,
-                trust_score=memory.trust_score,
-                access_count=memory.access_count,
-                last_accessed_at=memory.last_accessed_at,
-            )
-        promoted.sort(key=lambda m: m.salience_score or 0, reverse=True)
-        return promoted
+        return list(selected.values())[:limit]

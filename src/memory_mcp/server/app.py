@@ -253,10 +253,14 @@ def promoted_memories_resource() -> str:
 
     # Get current project for project-aware hot cache
     project_id = get_auto_project_id()
-    hot_memories = storage.get_promoted_memories(project_id=project_id)
+    hot_memories = storage.get_promoted_memories(
+        scope=storage.cache_scope(project_id, automatic=True)
+    )
 
     if not hot_memories and _try_auto_bootstrap():
-        hot_memories = storage.get_promoted_memories(project_id=project_id)
+        hot_memories = storage.get_promoted_memories(
+            scope=storage.cache_scope(project_id, automatic=True)
+        )
 
     if not hot_memories:
         storage.record_hot_cache_miss()
@@ -300,7 +304,7 @@ def hot_cache_resource() -> str:
         return "[MEMORY: Hot cache disabled]"
 
     project_id = get_auto_project_id()
-    hot_memories = storage.get_hot_cache(project_id=project_id)
+    hot_memories = storage.get_hot_cache(scope=storage.cache_scope(project_id, automatic=True))
 
     if not hot_memories:
         storage.record_hot_cache_miss()

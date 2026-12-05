@@ -1,0 +1,32 @@
+"""Visibility rules shared by vector, keyword, cache and graph reads."""
+
+from dataclasses import dataclass
+
+from memory_mcp.models import Memory, MemoryType
+
+
+@dataclass(frozen=True)
+class Scope:
+    # An empty tuple allows all projects. (None,) selects global records alone.
+    owners: tuple[str | None, ...] = ()
+    types: tuple[MemoryType, ...] = ()
+
+    @classmethod
+    def project(cls, project_id: str | None, include_global: bool) -> "Scope":
+        if project_id and include_global:
+            return cls((project_id, None))
+        return cls((project_id,))
+
+    def contains(self, memory: Memory) -> bool:
+        return (not self.owners or memory.project_id in self.owners) and (
+            not self.types or memory.memory_type in self.types
+        )
+
+    def sql(self) -> tuple[str, tuple]:
+        """Return a parameterized predicate for the memories alias m."""
+        predicates = []
+        if self.owners:
+            predicates.append("(" + " OR ".join("m.project_id IS ?" for _ in self.owners) + ")")
+        if self.types:
+            predicates.append("m.memory_type IN (" + ",".join("?" for _ in self.types) + ")")
+        return " AND ".join(predicates) or "1", self.owners + self.types

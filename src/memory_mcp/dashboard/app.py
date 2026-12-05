@@ -249,19 +249,8 @@ def _count_memories(
 ) -> int:
     """Count memories with optional type and project filters."""
     with s._connection() as conn:
-        conditions = []
-        params: list = []
-
-        if memory_type:
-            conditions.append("memory_type = ?")
-            params.append(memory_type.value)
-
-        if project_id:
-            conditions.append("(project_id = ? OR project_id IS NULL)")
-            params.append(project_id)
-
-        where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-        query = f"SELECT COUNT(*) FROM memories {where_clause}"
+        predicate, params = s.list_scope(project_id, memory_type).sql()
+        query = f"SELECT COUNT(*) FROM memories m WHERE {predicate}"
         return conn.execute(query, params).fetchone()[0]
 
 

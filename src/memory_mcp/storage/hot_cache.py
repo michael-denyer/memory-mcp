@@ -16,6 +16,7 @@ from memory_mcp.models import (
     Memory,
     PromotionSource,
 )
+from memory_mcp.scope import Scope
 
 if TYPE_CHECKING:
     pass
@@ -60,7 +61,16 @@ class HotCacheMixin:
                 (json.dumps(metrics.to_dict()),),
             )
 
-    def get_promoted_memories(self, project_id: str | None = None) -> list[Memory]:
+    def cache_scope(self, project_id: str | None, *, automatic: bool = False) -> Scope:
+        if self.settings.project_filter_hot_cache and (
+            project_id or (automatic and self.settings.project_awareness_enabled)
+        ):
+            return Scope.project(project_id, self.settings.project_include_global)
+        return Scope()
+
+    def get_promoted_memories(
+        self, project_id: str | None = None, *, scope: Scope | None = None
+    ) -> list[Memory]:
         """Get all memories in hot cache, ordered for optimal injection.
 
         Ordering prioritizes (most important first):
@@ -82,17 +92,10 @@ class HotCacheMixin:
         memories = []
         with self._connection() as conn:
             # Build query with optional project filter
-            if project_id and self.settings.project_filter_hot_cache:
-                if self.settings.project_include_global:
-                    query = """
-                        SELECT * FROM memories
-                        WHERE is_hot = 1 AND (project_id = ? OR project_id IS NULL)
-                    """
-                else:
-                    query = "SELECT * FROM memories WHERE is_hot = 1 AND project_id = ?"
-                rows = conn.execute(query, (project_id,)).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM memories WHERE is_hot = 1").fetchall()
+            predicate, params = (scope or self.cache_scope(project_id)).sql()
+            rows = conn.execute(
+                f"SELECT m.* FROM memories m WHERE is_hot=1 AND {predicate}", params
+            ).fetchall()
 
             for row in rows:
                 memories.append(self._row_to_memory(row, conn))
