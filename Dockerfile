@@ -9,18 +9,20 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc809
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ ./src/
 
-# Install the package
+# Install the package into /app/.venv
 RUN uv sync --frozen --no-dev
 
-# Create non-root user for security
+# Create non-root user and writable data/model cache directories
 RUN useradd --create-home --shell /bin/bash memory && \
-    mkdir -p /home/memory/.memory-mcp && \
-    chown -R memory:memory /home/memory/.memory-mcp
+    mkdir -p /home/memory/.memory-mcp /home/memory/.cache/huggingface && \
+    chown -R memory:memory /home/memory/.memory-mcp /home/memory/.cache
 
 USER memory
 
-# Default database location (can be overridden with volume mount)
+# Put the built virtualenv on PATH so the server starts directly without uv overhead
+ENV PATH="/app/.venv/bin:$PATH"
 ENV MEMORY_MCP_DB_PATH=/home/memory/.memory-mcp/memory.db
+ENV HF_HOME=/home/memory/.cache/huggingface
 
 # Run the MCP server
-ENTRYPOINT ["uv", "run", "memory-mcp"]
+ENTRYPOINT ["memory-mcp"]

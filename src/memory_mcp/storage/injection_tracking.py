@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from memory_mcp.embeddings import content_hash
 from memory_mcp.logging import get_logger
+from memory_mcp.models import content_hash
 
 if TYPE_CHECKING:
     pass
@@ -514,7 +514,10 @@ class InjectionTrackingMixin:
         return actions
 
     def mark_used_memories(
-        self, response_text: str, window_hours: int = AUTO_MARK_WINDOW_HOURS
+        self,
+        response_text: str,
+        window_hours: int = AUTO_MARK_WINDOW_HOURS,
+        project_id: str | None = None,
     ) -> int:
         """Auto-mark recently injected memories as used based on a response.
 
@@ -522,17 +525,14 @@ class InjectionTrackingMixin:
         extracts distinctive tokens (see `distinctive_tokens`) from its
         content. A memory is considered "used" if at least one of its
         distinctive tokens appears (case-insensitively) in `response_text`.
-        Matched memories get `used_count` incremented and `last_used_at` set
-        to now — at most once per call, regardless of how many of their
-        tokens matched.
-
-        This is heuristic v1: deliberately conservative, favoring precision
-        (few false positives) over recall.
+        Matched memories get `used_count` incremented, `last_used_at` set to
+        now, and Bayesian `utility_score` recomputed — at most once per call.
 
         Args:
             response_text: The response text to search for distinctive
                 token matches.
             window_hours: How many hours back to look for injections.
+            project_id: Optional project filter (matches project + global).
 
         Returns:
             Number of memories marked as used.
@@ -540,15 +540,27 @@ class InjectionTrackingMixin:
         response_lower = response_text.lower()
 
         with self.transaction() as conn:
-            rows = conn.execute(
-                """
-                SELECT DISTINCT m.id, m.content
-                FROM injection_log i
-                JOIN memories m ON m.id = i.memory_id
-                WHERE i.injected_at >= datetime('now', ?)
-                """,
-                (f"-{window_hours} hours",),
-            ).fetchall()
+            if project_id:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT m.id, m.content
+                    FROM injection_log i
+                    JOIN memories m ON m.id = i.memory_id
+                    WHERE i.injected_at >= datetime('now', ?)
+                      AND (i.project_id = ? OR i.project_id IS NULL)
+                    """,
+                    (f"-{window_hours} hours", project_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT m.id, m.content
+                    FROM injection_log i
+                    JOIN memories m ON m.id = i.memory_id
+                    WHERE i.injected_at >= datetime('now', ?)
+                    """,
+                    (f"-{window_hours} hours",),
+                ).fetchall()
 
             matched_ids = []
             for row in rows:
@@ -563,7 +575,8 @@ class InjectionTrackingMixin:
                 """
                 UPDATE memories
                 SET used_count = used_count + 1,
-                    last_used_at = CURRENT_TIMESTAMP
+                    last_used_at = CURRENT_TIMESTAMP,
+                    utility_score = MIN(1.0, CAST(used_count + 2 AS REAL) / (retrieved_count + 4))
                 WHERE id = ?
                 """,
                 [(mid,) for mid in matched_ids],
@@ -585,3 +598,65 @@ class InjectionTrackingMixin:
 
         log.info("Auto-marked {} memories as used (window={}h)", len(matched_ids), window_hours)
         return len(matched_ids)
+
+    def get_injection_overview(self) -> dict:
+        """Return today/week counts and all-time counts grouped by resource."""
+        with self._connection() as conn:
+            today = conn.execute(
+                "SELECT COUNT(*) FROM injection_log WHERE injected_at >= date('now')"
+            ).fetchone()[0]
+            week = conn.execute(
+                "SELECT COUNT(*) FROM injection_log WHERE injected_at >= date('now', '-7 days')"
+            ).fetchone()[0]
+            by_resource = {
+                row["resource"]: row["count"]
+                for row in conn.execute(
+                    "SELECT resource, COUNT(*) as count FROM injection_log GROUP BY resource"
+                )
+            }
+        return {"today": today, "week": week, "by_resource": by_resource}
+
+    def count_injections(self, days: int = 7, resource: str | None = None) -> int:
+        """Count injections matching day window and optional resource filter."""
+        params: list = [f"-{days} days"]
+        resource_filter = ""
+        if resource:
+            resource_filter = "AND resource = ?"
+            params.append(resource)
+        with self._connection() as conn:
+            return conn.execute(
+                f"SELECT COUNT(*) FROM injection_log "
+                f"WHERE injected_at >= datetime('now', ?) {resource_filter}",
+                params,
+            ).fetchone()[0]
+
+    def list_injections(
+        self,
+        days: int = 7,
+        resource: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict]:
+        """List recent injections joined with memory content."""
+        params: list = [f"-{days} days"]
+        resource_filter = ""
+        if resource:
+            resource_filter = "AND il.resource = ?"
+            params.append(resource)
+        params.extend([limit, offset])
+
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT il.id, il.memory_id, il.resource, il.injected_at, il.session_id,
+                       m.content
+                FROM injection_log il
+                LEFT JOIN memories m ON m.id = il.memory_id
+                WHERE il.injected_at >= datetime('now', ?)
+                {resource_filter}
+                ORDER BY il.injected_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]

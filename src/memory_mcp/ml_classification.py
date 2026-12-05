@@ -24,6 +24,7 @@ Inappropriate uses:
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
@@ -135,27 +136,31 @@ class EmbeddingClassifier:
         self._provider = provider
         self._prototype_embeddings: dict[str, np.ndarray] | None = None
         self._initialized = False
+        self._lock = threading.Lock()
 
     def _ensure_initialized(self) -> None:
-        """Lazy-initialize prototype embeddings."""
+        """Lazy-initialize prototype embeddings safely across threads."""
         if self._initialized:
             return
 
-        log.info("Initializing category prototype embeddings...")
-        self._prototype_embeddings = {}
+        with self._lock:
+            if self._initialized:
+                return
 
-        for category, prototypes in CATEGORY_PROTOTYPES.items():
-            # Embed all prototypes and average them for the category centroid
-            embeddings = self._provider.embed_batch(prototypes)
-            centroid = np.mean(embeddings, axis=0)
-            # Normalize the centroid
-            norm = np.linalg.norm(centroid)
-            if norm > 0:
-                centroid = centroid / norm
-            self._prototype_embeddings[category] = centroid
+            log.info("Initializing category prototype embeddings...")
+            prototypes_map: dict[str, np.ndarray] = {}
 
-        self._initialized = True
-        log.info("Initialized {} category prototypes", len(self._prototype_embeddings))
+            for category, prototypes in CATEGORY_PROTOTYPES.items():
+                embeddings = self._provider.embed_batch(prototypes)
+                centroid = np.mean(embeddings, axis=0)
+                norm = np.linalg.norm(centroid)
+                if norm > 0:
+                    centroid = centroid / norm
+                prototypes_map[category] = centroid
+
+            self._prototype_embeddings = prototypes_map
+            self._initialized = True
+            log.info("Initialized {} category prototypes", len(self._prototype_embeddings))
 
     @overload
     def classify(
@@ -235,16 +240,18 @@ class EmbeddingClassifier:
         return scores
 
 
-# Singleton classifier instance (lazy-loaded)
+# Singleton classifier instance (lazy-loaded, keyed by provider identity)
 _classifier: EmbeddingClassifier | None = None
+_classifier_lock = threading.Lock()
 
 
 def get_classifier(provider: EmbeddingProvider) -> EmbeddingClassifier:
-    """Get or create the singleton classifier."""
+    """Get or create the classifier for the given provider."""
     global _classifier
-    if _classifier is None:
-        _classifier = EmbeddingClassifier(provider)
-    return _classifier
+    with _classifier_lock:
+        if _classifier is None or _classifier._provider is not provider:
+            _classifier = EmbeddingClassifier(provider)
+        return _classifier
 
 
 def ml_classify_category(
@@ -253,25 +260,17 @@ def ml_classify_category(
     provider: EmbeddingProvider | None = None,
     threshold: float = 0.35,
 ) -> str | None:
-    """ML-based category classification (drop-in replacement for infer_category).
+    """ML-based category classification (drop-in replacement for infer_category)."""
+    if provider is None:
+        with _classifier_lock:
+            existing = _classifier
+        if embedding is not None and existing is not None and existing._initialized:
+            return existing.classify(embedding, threshold, return_scores=False)
+        from memory_mcp.helpers import infer_category
 
-    Uses embedding similarity to category prototypes instead of regex patterns.
+        return infer_category(content)
 
-    Args:
-        content: Memory content (used if embedding not provided)
-        embedding: Pre-computed embedding (preferred, avoids recomputation)
-        provider: Embedding provider (required if embedding not provided)
-        threshold: Minimum similarity to assign category (0.35 = moderate confidence)
-
-    Returns:
-        Category string or None.
-    """
     if embedding is None:
-        if provider is None:
-            # Fall back to rule-based if no embedding infrastructure
-            from memory_mcp.helpers import infer_category
-
-            return infer_category(content)
         embedding = provider.embed(content)
 
     classifier = get_classifier(provider)
@@ -284,34 +283,24 @@ def hybrid_classify_category(
     provider: EmbeddingProvider | None = None,
     ml_threshold: float = 0.40,
 ) -> str | None:
-    """Hybrid classification: ML with regex fallback.
-
-    Tries ML classification first (more nuanced), falls back to regex
-    if ML confidence is low. This provides the best of both worlds:
-    - ML captures semantic meaning for natural language
-    - Regex catches explicit patterns like "TODO:" or "FIXME"
-
-    Args:
-        content: Memory content
-        embedding: Pre-computed embedding (optional)
-        provider: Embedding provider (optional)
-        ml_threshold: ML confidence threshold before falling back to regex
-
-    Returns:
-        Category string or None.
-    """
+    """Hybrid classification: ML with regex fallback."""
     from memory_mcp.helpers import infer_category
 
-    # Try ML first if we have embedding infrastructure
-    if embedding is not None or provider is not None:
+    classifier: EmbeddingClassifier | None = None
+    if provider is not None:
         if embedding is None:
             embedding = provider.embed(content)
-
         classifier = get_classifier(provider)
+    elif embedding is not None:
+        with _classifier_lock:
+            existing = _classifier
+        if existing is not None and existing._initialized:
+            classifier = existing
+
+    if classifier is not None and embedding is not None:
         ml_category, scores = classifier.classify(
             embedding, threshold=ml_threshold, return_scores=True
         )
-
         if ml_category is not None:
             log.debug(
                 "ML classified as '{}' (score={:.3f})",
