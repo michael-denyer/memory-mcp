@@ -57,7 +57,7 @@ def bootstrap_project(
 ) -> BootstrapResponse:
     """Bootstrap hot cache from project documentation files.
 
-    Scans for common project documentation files (README.md, CLAUDE.md, etc.),
+    Scans for common project documentation files (README.md, CONTRIBUTING.md, etc.),
     parses them into memories, and optionally promotes to hot cache.
 
     This is ideal for quickly populating the hot cache when starting work
@@ -92,8 +92,8 @@ def bootstrap_project(
         file_paths = []
         rejected: list[str] = []
         for pattern in file_patterns:
-            candidate = (root / pattern).resolve()
-            if not candidate.is_relative_to(root):
+            candidate = root / pattern
+            if ".." in candidate.parts or not candidate.is_relative_to(root):
                 rejected.append(f"Path outside root_path rejected: {pattern}")
                 continue
             file_paths.append(candidate)
@@ -123,6 +123,7 @@ def bootstrap_project(
 
     result = storage.bootstrap_from_files(
         file_paths=file_paths,
+        root=root,
         memory_type=mem_type,
         promote_to_hot=promote_to_hot,
         tags=tags,

@@ -403,10 +403,10 @@ def test_foreign_recent_prediction_and_relation_are_excluded_before_limits(
     assert not store.get_memory(private).is_hot
     store.close()
 
-    monkeypatch.setattr("memory_mcp.cli.get_current_project_id", lambda: "A")
+    monkeypatch.setattr("memory_mcp.cli_hooks.get_current_project_id", lambda: "A")
     monkeypatch.setenv("MEMORY_MCP_DB_PATH", str(temp_settings.db_path))
     result = CliRunner().invoke(cli, ["hot-cache", "--force"])
     assert "alpha_visible" in result.stdout
     assert "beta_private" not in result.stdout
-    monkeypatch.setattr("memory_mcp.cli.get_current_project_id", lambda: None)
+    monkeypatch.setattr("memory_mcp.cli_hooks.get_current_project_id", lambda: None)
     assert not CliRunner().invoke(cli, ["hot-cache", "--force"]).stdout
