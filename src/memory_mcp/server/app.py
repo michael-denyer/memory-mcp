@@ -94,21 +94,19 @@ def get_auto_project_id() -> str | None:
 
 # ========== Session State ==========
 
-_session_bindings: dict[str, str] = {}
 _local_id = "server-local:" + uuid.uuid4().hex
 
 
 def get_current_session_id(explicit: str | None = None) -> str:
-    """Bind an explicit client session to this MCP connection only."""
+    """Stateless clients provide their session on each request."""
     from fastmcp.server.dependencies import get_context
 
-    try:
-        conn_id = "mcp:" + get_context().session_id
-    except RuntimeError:
-        conn_id = _local_id
-    if explicit:
-        _session_bindings[conn_id] = explicit
-    session_id = _session_bindings.get(conn_id) or os.getenv("CLAUDE_CODE_SESSION_ID") or conn_id
+    session_id = explicit or os.getenv("CLAUDE_CODE_SESSION_ID")
+    if not session_id:
+        try:
+            session_id = "mcp:" + get_context().session_id
+        except RuntimeError:
+            session_id = _local_id
     storage.create_or_get_session(session_id, project_path=os.getcwd())
     return session_id
 

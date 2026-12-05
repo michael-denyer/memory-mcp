@@ -74,6 +74,10 @@ class RetrievalMixin:
             ).fetchone()
             if row:
                 return credit(conn, row[0], "explicit", feedback)
+            if conn.execute(
+                "SELECT 1 FROM injection_log WHERE memory_id=? LIMIT 1", (memory_id,)
+            ).fetchone():
+                return 0
             # Explicit feedback on a directly read record is itself an exposure.
             if (
                 query

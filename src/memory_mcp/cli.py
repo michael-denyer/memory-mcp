@@ -87,7 +87,7 @@ def _print_hot_cache(force: bool, bind_session: bool) -> None:
             if re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session_id):
                 storage.create_or_get_session(session_id, project_path=str(Path.cwd()))
                 click.echo(
-                    f"Pass session_id='{session_id}' to the first memory MCP remember, "
+                    f"Pass session_id='{session_id}' to every memory MCP remember, "
                     "recall or mark_memory_used call in this session."
                 )
         project_id = get_current_project_id() if settings.project_awareness_enabled else None
