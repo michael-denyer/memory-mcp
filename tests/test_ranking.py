@@ -71,3 +71,33 @@ def test_batch_cache_has_one_entry_per_key():
     assert a is c and a is not b
     cached.embed("d")
     assert cached.embed("a") is a
+
+
+def test_concurrent_classification_builds_one_complete_prototype_set():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from time import sleep
+
+    import numpy as np
+
+    from memory_mcp.ml_classification import CATEGORY_PROTOTYPES, EmbeddingClassifier
+
+    class Provider:
+        calls = 0
+
+        def embed_batch(self, phrases):
+            self.calls += 1
+            sleep(0.001)
+            return np.ones((len(phrases), 2))
+
+    provider = Provider()
+    classifier = EmbeddingClassifier(provider)
+    ready = Barrier(8)
+
+    def scores(_):
+        ready.wait(timeout=5)
+        return classifier.get_category_scores(np.ones(2))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert all(set(row) == set(CATEGORY_PROTOTYPES) for row in pool.map(scores, range(8)))
+    assert provider.calls == len(CATEGORY_PROTOTYPES)

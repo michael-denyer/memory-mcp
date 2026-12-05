@@ -24,6 +24,7 @@ Inappropriate uses:
 
 from __future__ import annotations
 
+from threading import Lock
 from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
@@ -134,28 +135,20 @@ class EmbeddingClassifier:
     def __init__(self, provider: EmbeddingProvider):
         self._provider = provider
         self._prototype_embeddings: dict[str, np.ndarray] | None = None
-        self._initialized = False
+        self._lock = Lock()
 
-    def _ensure_initialized(self) -> None:
-        """Lazy-initialize prototype embeddings."""
-        if self._initialized:
-            return
-
-        log.info("Initializing category prototype embeddings...")
-        self._prototype_embeddings = {}
-
-        for category, prototypes in CATEGORY_PROTOTYPES.items():
-            # Embed all prototypes and average them for the category centroid
-            embeddings = self._provider.embed_batch(prototypes)
-            centroid = np.mean(embeddings, axis=0)
-            # Normalize the centroid
-            norm = np.linalg.norm(centroid)
-            if norm > 0:
-                centroid = centroid / norm
-            self._prototype_embeddings[category] = centroid
-
-        self._initialized = True
-        log.info("Initialized {} category prototypes", len(self._prototype_embeddings))
+    def _prototypes(self) -> dict[str, np.ndarray]:
+        """Publish a complete set of centroids once, even on concurrent first use."""
+        with self._lock:
+            if self._prototype_embeddings is None:
+                centroids = {}
+                for category, prototypes in CATEGORY_PROTOTYPES.items():
+                    embeddings = self._provider.embed_batch(prototypes)
+                    centroid = np.mean(embeddings, axis=0)
+                    norm = np.linalg.norm(centroid)
+                    centroids[category] = centroid / norm if norm > 0 else centroid
+                self._prototype_embeddings = centroids
+            return self._prototype_embeddings
 
     @overload
     def classify(
@@ -190,10 +183,9 @@ class EmbeddingClassifier:
             Category string, or None if below threshold.
             If return_scores=True, returns (category, scores_dict).
         """
-        self._ensure_initialized()
 
         scores: dict[str, float] = {}
-        for category, prototype in self._prototype_embeddings.items():
+        for category, prototype in self._prototypes().items():
             # Cosine similarity (dot product of normalized vectors)
             similarity = float(np.dot(embedding, prototype))
             scores[category] = similarity
