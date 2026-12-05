@@ -2,87 +2,33 @@
 
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlparse
 
 import fastmcp
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from memory_mcp import __version__
 from memory_mcp.config import get_settings
+from memory_mcp.dashboard.security import check_request
 from memory_mcp.storage import MemoryType, Storage
+from memory_mcp.storage.dashboard import memory_page
 
+# Template and static asset directories
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 templates = Jinja2Templates(directory=TEMPLATE_DIR)
 
-storage: Storage | None = None
-
-_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_ALLOWED_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "testserver"})
+router = APIRouter()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Manage storage lifecycle."""
-    global storage
-    settings = get_settings()
-    storage = Storage(settings)
-    yield
-    if storage:
-        storage.close()
+def get_storage(request: Request) -> Storage:
+    return request.app.state.storage
 
 
-app = FastAPI(
-    title="Memory MCP Dashboard",
-    description="Web dashboard for Memory MCP",
-    lifespan=lifespan,
-)
-
-
-@app.middleware("http")
-async def verify_same_origin_for_mutations(request: Request, call_next):
-    """Block cross-origin state-changing requests to the loopback dashboard."""
-    if request.method in _MUTATING_METHODS:
-        source_header = request.headers.get("origin") or request.headers.get("referer")
-        if source_header:
-            parsed = urlparse(source_header)
-            host = (parsed.hostname or "").lower()
-            request_host = (request.url.hostname or "").lower()
-            port_mismatch = (
-                parsed.port is not None
-                and request.url.port is not None
-                and parsed.port != request.url.port
-            )
-            if (
-                host not in _ALLOWED_LOOPBACK_HOSTS
-                or (request_host and host != request_host)
-                or port_mismatch
-            ):
-                return JSONResponse(
-                    {"detail": "Cross-origin mutating request rejected"},
-                    status_code=403,
-                )
-    return await call_next(request)
-
-
-# Serve vendored assets (compiled Tailwind CSS, htmx) so the dashboard works
-# fully offline with no CDN dependency.
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-
-def get_storage() -> Storage:
-    """Get the storage instance."""
-    if storage is None:
-        raise RuntimeError("Storage not initialized")
-    return storage
-
-
-def get_projects() -> list[dict]:
+def get_projects(s: Storage) -> list[dict]:
     """Get distinct projects from memories and sessions for filtering."""
-    s = get_storage()
     result = []
     for project in s.get_distinct_projects():
         label = project
@@ -108,6 +54,7 @@ def format_bytes(size: int | float) -> str:
     return f"{size_f:.1f} TB"
 
 
+# Type badge colors
 TYPE_COLORS = {
     "project": ("blue", "bg-blue-500/20 text-blue-400 border-blue-500/30"),
     "pattern": ("purple", "bg-purple-500/20 text-purple-400 border-purple-500/30"),
@@ -130,6 +77,7 @@ def get_type_badge_class(memory_type: MemoryType | str) -> str:
     return TYPE_COLORS.get(type_str, TYPE_COLORS["project"])[1]
 
 
+# Add template globals and filters
 templates.env.globals["get_type_badge_class"] = get_type_badge_class
 templates.env.globals["format_bytes"] = format_bytes
 templates.env.globals["version"] = __version__
@@ -137,33 +85,21 @@ templates.env.globals["mcp_version"] = fastmcp.__version__
 templates.env.filters["type_value"] = get_type_value
 
 
-def _parse_memory_type(type_str: str | None) -> MemoryType | None:
-    """Parse a string to MemoryType enum or None."""
-    if not type_str:
-        return None
-    try:
-        return MemoryType(type_str)
-    except ValueError:
-        return None
-
-
-def _get_injection_stats(s: Storage) -> dict:
-    """Delegate to Storage.get_injection_overview for backwards compatibility."""
-    return s.get_injection_overview()
-
-
 # ============================================================================
 # HTML Pages
 # ============================================================================
 
 
-@app.get("/", response_class=HTMLResponse)
+@router.get("/", response_class=HTMLResponse)
 def index(request: Request) -> HTMLResponse:
     """Overview page with stats cards."""
-    s = get_storage()
+    s = get_storage(request)
     stats = s.get_stats()
     hot_stats = s.get_hot_cache_stats()
-    db_size = s.db_path.stat().st_size if s.db_path.exists() else 0
+
+    # Calculate DB size
+    db_path = s.db_path
+    db_size = db_path.stat().st_size if db_path.exists() else 0
 
     return templates.TemplateResponse(
         request,
@@ -177,10 +113,11 @@ def index(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/hot-cache", response_class=HTMLResponse)
+@router.get("/hot-cache", response_class=HTMLResponse)
 def hot_cache_page(request: Request) -> HTMLResponse:
     """Hot cache management page."""
-    s = get_storage()
+    s = get_storage(request)
+    settings = s.settings
     promoted_memories = s.get_promoted_memories()
     promoted_stats = s.get_promoted_stats()
     hot_cache = s.get_hot_cache()
@@ -192,31 +129,38 @@ def hot_cache_page(request: Request) -> HTMLResponse:
             "promoted_memories": promoted_memories,
             "promoted_stats": promoted_stats,
             "hot_cache": hot_cache,
-            "hot_cache_enabled": s.settings.hot_cache_enabled,
-            "promoted_resource_enabled": s.settings.promoted_resource_enabled,
+            "hot_cache_enabled": settings.hot_cache_enabled,
+            "promoted_resource_enabled": settings.promoted_resource_enabled,
             "active_page": "hot_cache",
         },
     )
 
 
-@app.get("/memories", response_class=HTMLResponse)
+def _parse_memory_type(type_str: str | None) -> MemoryType | None:
+    """Parse a string to MemoryType enum or None."""
+    if not type_str:
+        return None
+    try:
+        return MemoryType(type_str)
+    except ValueError:
+        return None
+
+
+@router.get("/memories", response_class=HTMLResponse)
 def memories_page(
     request: Request,
     type_filter: str | None = None,
     project_filter: str | None = None,
-    page: int = 1,
-    limit: int = 20,
+    page: int = Query(1, ge=1, le=1000000),
+    limit: int = Query(20, ge=1, le=100),
 ) -> HTMLResponse:
     """Memory browser page."""
-    s = get_storage()
+    s = get_storage(request)
     offset = (page - 1) * limit
     mem_type = _parse_memory_type(type_filter)
-    memories = s.list_memories(
-        limit=limit, offset=offset, memory_type=mem_type, project_id=project_filter
-    )
-    total = s.count_memories(memory_type=mem_type, project_id=project_filter)
+    memories, total = memory_page(s, "", mem_type, project_filter, limit, offset)
     total_pages = max(1, (total + limit - 1) // limit)
-    projects = get_projects()
+    projects = get_projects(s)
 
     return templates.TemplateResponse(
         request,
@@ -240,13 +184,14 @@ def memories_page(
 # ============================================================================
 
 
-@app.get("/api/stats", response_class=HTMLResponse)
+@router.get("/api/stats", response_class=HTMLResponse)
 def api_stats(request: Request) -> HTMLResponse:
     """Return stats cards partial for HTMX polling."""
-    s = get_storage()
+    s = get_storage(request)
     stats = s.get_stats()
     hot_stats = s.get_hot_cache_stats()
-    db_size = s.db_path.stat().st_size if s.db_path.exists() else 0
+    db_path = s.db_path
+    db_size = db_path.stat().st_size if db_path.exists() else 0
 
     return templates.TemplateResponse(
         request,
@@ -259,22 +204,29 @@ def api_stats(request: Request) -> HTMLResponse:
     )
 
 
-@app.post("/api/hot-cache/{memory_id}/demote", response_class=HTMLResponse)
+def _mutate(s: Storage, memory_id: int, action):
+    with s.transaction():
+        if not action(memory_id):
+            if s.get_memory(memory_id) is None:
+                raise HTTPException(404, "Memory no longer exists")
+            raise HTTPException(409, "Check the promotion status and available cache slots")
+        return s.get_memory(memory_id)
+
+
+@router.post("/api/hot-cache/{memory_id}/demote", response_class=HTMLResponse)
 def api_demote(memory_id: int, request: Request) -> HTMLResponse:
     """Demote a memory from hot cache."""
-    s = get_storage()
-    s.demote_from_hot(memory_id)
+    s = get_storage(request)
+    _mutate(s, memory_id, s.demote_from_hot)
+    # Return empty response - HTMX will remove the row
     return HTMLResponse(content="")
 
 
-@app.post("/api/hot-cache/{memory_id}/pin", response_class=HTMLResponse)
+@router.post("/api/hot-cache/{memory_id}/pin", response_class=HTMLResponse)
 def api_pin(memory_id: int, request: Request) -> HTMLResponse:
     """Pin a memory in hot cache."""
-    s = get_storage()
-    s.pin_memory(memory_id)
-    memory = s.get_memory(memory_id)
-    if memory is None:
-        return HTMLResponse(content="", status_code=404)
+    s = get_storage(request)
+    memory = _mutate(s, memory_id, s.pin_memory)
     return templates.TemplateResponse(
         request,
         "partials/hot_item.html",
@@ -282,14 +234,11 @@ def api_pin(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.post("/api/hot-cache/{memory_id}/unpin", response_class=HTMLResponse)
+@router.post("/api/hot-cache/{memory_id}/unpin", response_class=HTMLResponse)
 def api_unpin(memory_id: int, request: Request) -> HTMLResponse:
     """Unpin a memory in hot cache."""
-    s = get_storage()
-    s.unpin_memory(memory_id)
-    memory = s.get_memory(memory_id)
-    if memory is None:
-        return HTMLResponse(content="", status_code=404)
+    s = get_storage(request)
+    memory = _mutate(s, memory_id, s.unpin_memory)
     return templates.TemplateResponse(
         request,
         "partials/hot_item.html",
@@ -297,31 +246,21 @@ def api_unpin(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/memories/search", response_class=HTMLResponse)
+@router.get("/api/memories/search", response_class=HTMLResponse)
 def api_search(
     request: Request,
-    query: str = "",
+    query: str = Query("", max_length=10000),
     type_filter: str | None = None,
     project_filter: str | None = None,
-    page: int = 1,
-    limit: int = 20,
+    page: int = Query(1, ge=1, le=1000000),
+    limit: int = Query(20, ge=1, le=100),
 ) -> HTMLResponse:
-    """Search memories without mutating access stats and return table partial."""
-    s = get_storage()
+    """Search memories and return table partial."""
+    s = get_storage(request)
     offset = (page - 1) * limit
     mem_type = _parse_memory_type(type_filter)
 
-    if query.strip():
-        # Semantic search
-        memories, total = s.search_page(
-            query, s.list_scope(project_filter, mem_type), limit, offset
-        )
-    else:
-        memories = s.list_memories(
-            limit=limit, offset=offset, memory_type=mem_type, project_id=project_filter
-        )
-        total = s.count_memories(memory_type=mem_type, project_id=project_filter)
-
+    memories, total = memory_page(s, query, mem_type, project_filter, limit, offset)
     total_pages = max(1, (total + limit - 1) // limit)
 
     return templates.TemplateResponse(
@@ -340,14 +279,11 @@ def api_search(
     )
 
 
-@app.post("/api/memories/{memory_id}/promote", response_class=HTMLResponse)
+@router.post("/api/memories/{memory_id}/promote", response_class=HTMLResponse)
 def api_promote(memory_id: int, request: Request) -> HTMLResponse:
     """Promote a memory to hot cache."""
-    s = get_storage()
-    s.promote_to_hot(memory_id)
-    memory = s.get_memory(memory_id)
-    if memory is None:
-        return HTMLResponse(content="", status_code=404)
+    s = get_storage(request)
+    memory = _mutate(s, memory_id, s.promote_to_hot)
     return templates.TemplateResponse(
         request,
         "partials/memory_row.html",
@@ -355,18 +291,21 @@ def api_promote(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.delete("/api/memories/{memory_id}", response_class=HTMLResponse)
+@router.delete("/api/memories/{memory_id}", response_class=HTMLResponse)
 def api_delete(memory_id: int, request: Request) -> HTMLResponse:
     """Delete a memory."""
-    s = get_storage()
-    s.delete_memory(memory_id)
+    s = get_storage(request)
+    _mutate(s, memory_id, s.delete_memory)
     return HTMLResponse(content="")
 
 
-@app.get("/api/memories/{memory_id}/detail", response_class=HTMLResponse)
+@router.get("/api/memories/{memory_id}/detail", response_class=HTMLResponse)
 def api_memory_detail(memory_id: int, request: Request) -> HTMLResponse:
-    """Return an expandable detail cell for a memory row."""
-    s = get_storage()
+    """Return an expandable detail cell for a memory row.
+
+    Unknown ids return an empty 200 body so an HTMX swap is a no-op.
+    """
+    s = get_storage(request)
     memory = s.get_memory(memory_id)
     if memory is None:
         return HTMLResponse(content="")
@@ -382,10 +321,10 @@ def api_memory_detail(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/promoted", response_class=HTMLResponse)
+@router.get("/api/promoted", response_class=HTMLResponse)
 def api_promoted_list(request: Request) -> HTMLResponse:
     """Return the promoted-memories list partial (refreshable via HTMX)."""
-    s = get_storage()
+    s = get_storage(request)
     return templates.TemplateResponse(
         request,
         "partials/hot_list.html",
@@ -393,10 +332,10 @@ def api_promoted_list(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/hot-cache/items", response_class=HTMLResponse)
+@router.get("/api/hot-cache/items", response_class=HTMLResponse)
 def api_hot_cache_items(request: Request) -> HTMLResponse:
     """Return the session-aware hot-cache list partial (refreshable via HTMX)."""
-    s = get_storage()
+    s = get_storage(request)
     return templates.TemplateResponse(
         request,
         "partials/hot_cache_list.html",
@@ -409,14 +348,14 @@ def api_hot_cache_items(request: Request) -> HTMLResponse:
 # ============================================================================
 
 
-@app.get("/injections", response_class=HTMLResponse)
+@router.get("/injections", response_class=HTMLResponse)
 def injections_page(
     request: Request,
     resource_filter: str | None = None,
-    days: int = 7,
+    days: int = Query(7, ge=1, le=3650),
 ) -> HTMLResponse:
     """Injection history page."""
-    s = get_storage()
+    s = get_storage(request)
     injection_stats = s.get_injection_overview()
     limit = 50
     injections = s.list_injections(days=days, resource=resource_filter, limit=limit)
@@ -439,18 +378,19 @@ def injections_page(
     )
 
 
-@app.get("/api/injections", response_class=HTMLResponse)
+@router.get("/api/injections", response_class=HTMLResponse)
 def api_injections(
     request: Request,
     resource_filter: str | None = None,
-    days: int = 7,
-    page: int = 1,
-    limit: int = 50,
+    days: int = Query(7, ge=1, le=3650),
+    page: int = Query(1, ge=1, le=1000000),
+    limit: int = Query(50, ge=1, le=100),
 ) -> HTMLResponse:
     """Return injections table partial."""
-    s = get_storage()
+    s = get_storage(request)
     offset = (page - 1) * limit
     injections = s.list_injections(days=days, resource=resource_filter, limit=limit, offset=offset)
+
     total = s.count_injections(days=days, resource=resource_filter)
     total_pages = max(1, (total + limit - 1) // limit)
 
@@ -470,10 +410,10 @@ def api_injections(
 # ============================================================================
 
 
-@app.get("/sessions", response_class=HTMLResponse)
+@router.get("/sessions", response_class=HTMLResponse)
 def sessions_page(request: Request) -> HTMLResponse:
     """Sessions list page."""
-    s = get_storage()
+    s = get_storage(request)
     sessions = s.list_sessions_summary()
     cross_patterns = s.get_cross_session_patterns(min_sessions=2)
 
@@ -488,10 +428,10 @@ def sessions_page(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/sessions/{session_id}", response_class=HTMLResponse)
+@router.get("/sessions/{session_id}", response_class=HTMLResponse)
 def session_detail_page(session_id: str, request: Request) -> HTMLResponse:
     """Session detail page."""
-    s = get_storage()
+    s = get_storage(request)
     session = s.get_session_summary(session_id)
     if not session:
         return HTMLResponse(content="Session not found", status_code=404)
@@ -514,21 +454,15 @@ def session_detail_page(session_id: str, request: Request) -> HTMLResponse:
 # ============================================================================
 
 
-@app.get("/api/stats/history")
-def api_stats_history(days: int = 30):
-    """Get memory counts by day for time-series charts."""
-    return {"days": get_storage().get_memory_history(days=days)}
-
-
 # ============================================================================
 # Knowledge Graph Page and API
 # ============================================================================
 
 
-@app.get("/graph", response_class=HTMLResponse)
+@router.get("/graph", response_class=HTMLResponse)
 def graph_page(request: Request) -> HTMLResponse:
     """Knowledge graph visualization page."""
-    s = get_storage()
+    s = get_storage(request)
     stats = s.get_relationship_stats()
 
     return templates.TemplateResponse(
@@ -541,7 +475,31 @@ def graph_page(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/graph")
-def api_graph_data(limit: int = 100):
-    """Get knowledge graph data for visualization."""
-    return get_storage().get_graph_data(limit=limit)
+@router.get("/api/stats/history")
+def api_stats_history(request: Request, days: int = Query(30, ge=1, le=3650)):
+    return {"days": get_storage(request).get_memory_history(days)}
+
+
+@router.get("/api/graph")
+def api_graph_data(request: Request, limit: int = Query(100, ge=1, le=1000)):
+    return get_storage(request).get_graph_data(limit)
+
+
+def create_app(storage: Storage | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.storage = storage or Storage(get_settings())
+        try:
+            yield
+        finally:
+            if storage is None:
+                app.state.storage.close()
+
+    app = FastAPI(title="Memory MCP Dashboard", lifespan=lifespan)
+    app.middleware("http")(check_request)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.include_router(router)
+    return app
+
+
+app = create_app()

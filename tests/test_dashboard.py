@@ -7,40 +7,25 @@ from fastapi.testclient import TestClient
 
 from memory_mcp.config import Settings
 from memory_mcp.dashboard import run_dashboard
-from memory_mcp.dashboard.app import app, get_projects
+from memory_mcp.dashboard.app import create_app, get_projects
 from memory_mcp.storage import MemoryType, Storage
-
-
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.invalid"])
-def test_dashboard_rejects_network_binds(host):
-    with pytest.raises(ValueError):
-        run_dashboard(host=host)
-
-
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1"])
-def test_dashboard_accepts_loopback(monkeypatch, host):
-    calls = []
-    monkeypatch.setattr("uvicorn.run", lambda app, **opts: calls.append(opts["host"]))
-    run_dashboard(host=host)
-    assert calls == ["127.0.0.1" if host == "localhost" else host]
 
 
 @pytest.fixture
 def dashboard_storage(tmp_path):
     """Create a storage instance for dashboard testing."""
-    import memory_mcp.dashboard.app as app_module
-
     settings = Settings(db_path=tmp_path / "test.db", semantic_dedup_enabled=False)
-    app_module.storage = Storage(settings)
-    yield app_module.storage
-    app_module.storage.close()
-    app_module.storage = None
+    storage = Storage(settings)
+    yield storage
+    storage.close()
 
 
 @pytest.fixture
 def client(dashboard_storage):
-    """Create a test client with initialized storage."""
-    return TestClient(app)
+    with TestClient(
+        create_app(dashboard_storage), base_url="http://localhost", client=("127.0.0.1", 5000)
+    ) as http:
+        yield http
 
 
 def test_memories_page_loads(client, dashboard_storage):
@@ -92,7 +77,7 @@ def test_get_projects_returns_distinct_projects(dashboard_storage):
     # Create session with project_path
     dashboard_storage.create_or_get_session("test-session", project_path="/another/path")
 
-    projects = get_projects()
+    projects = get_projects(dashboard_storage)
 
     # Should have all three projects
     project_ids = {p["id"] for p in projects}
@@ -129,12 +114,11 @@ class TestInjectionResources:
             storage.log_injection(mid, resource)
 
     def test_stats_group_by_actual_resource(self, dashboard_storage):
-        from memory_mcp.dashboard.app import _get_injection_stats
 
         self._seed(dashboard_storage, "hot-cache", 2)
         self._seed(dashboard_storage, "recall", 3)
 
-        stats = _get_injection_stats(dashboard_storage)
+        stats = dashboard_storage.get_injection_overview()
         assert stats["by_resource"] == {"hot-cache": 2, "recall": 3}
 
     def test_recall_badge_renders_recall(self, client, dashboard_storage):
@@ -316,6 +300,64 @@ class TestInjectionsPage:
         assert response.status_code == 200
 
 
+def test_dashboard_rejects_foreign_requests_and_reports_write_failures(client, dashboard_storage):
+    s = dashboard_storage
+    s.settings.promoted_max_items = 1
+    s.store_memory("one", MemoryType.PROJECT)
+    s.store_memory("two", MemoryType.PROJECT)
+    s.promote_to_hot(1, pin=True)
+    url = "/api/hot-cache/1/demote"
+    assert client.get("/memories", headers={"Host": "elsewhere.invalid"}).status_code == 400
+    assert client.post(url).status_code == 403
+    headers = {"HX-Request": "true", "Origin": "https://elsewhere.invalid"}
+    assert client.post(url, headers=headers).status_code == 403
+    assert s.get_memory(1).is_pinned
+    headers["Origin"] = "http://localhost"
+    assert client.post("/api/memories/2/promote", headers=headers).status_code == 409
+    assert client.delete("/api/memories/99", headers=headers).status_code == 404
+    assert client.post(url, headers=headers).status_code == 200
+    assert not s.get_memory(1).is_pinned
+
+
+def test_search_get_leaves_constraint_cold_and_bounds_paging(client, dashboard_storage):
+    s = dashboard_storage
+    s.store_memory("use peer verification", MemoryType.PROJECT, category="constraint")
+    assert client.get("/memories?limit=0").status_code == 422
+    assert client.get("/api/memories/search?page=-1").status_code == 422
+    result = client.get("/api/memories/search", params={"query": "use peer verification"})
+    assert result.status_code == 200 and "peer verification" in result.text
+    assert s.get_memory(1).access_count == 0
+    assert not s.get_memory(1).is_hot
+
+
+def test_remote_dashboard_requires_password_and_allowlisted_host(tmp_path):
+    storage = Storage(
+        Settings(
+            db_path=tmp_path / "other",
+            dashboard_hosts=["internal.invalid"],
+            dashboard_password="test-only",
+        )
+    )
+    with TestClient(create_app(storage), base_url="https://internal.invalid") as web:
+        assert web.get("/memories").status_code == 401
+        assert web.get("/memories", auth=("memory", "test-only")).status_code == 200
+    storage.close()
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.invalid"])
+def test_dashboard_rejects_network_binds(host):
+    with pytest.raises(ValueError):
+        run_dashboard(host=host)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1"])
+def test_dashboard_accepts_loopback(monkeypatch, host):
+    calls = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **opts: calls.append(opts["host"]))
+    run_dashboard(host=host)
+    assert calls == ["127.0.0.1" if host == "localhost" else host]
+
+
 class TestDashboardHardening:
     """Dashboard search must be read-only, mutations reject cross-origin, missing IDs 404."""
 
@@ -340,12 +382,21 @@ class TestDashboardHardening:
 
         ok = client.delete(
             f"/api/memories/{mid}",
-            headers={"Origin": "http://testserver"},
+            headers={"Origin": "http://localhost", "HX-Request": "true"},
         )
         assert ok.status_code == 200
         assert dashboard_storage.get_memory(mid) is None
 
     def test_missing_memory_mutations_return_404(self, client):
-        assert client.post("/api/hot-cache/999999/pin").status_code == 404
-        assert client.post("/api/hot-cache/999999/unpin").status_code == 404
-        assert client.post("/api/memories/999999/promote").status_code == 404
+        assert (
+            client.post("/api/hot-cache/999999/pin", headers={"HX-Request": "true"}).status_code
+            == 404
+        )
+        assert (
+            client.post("/api/hot-cache/999999/unpin", headers={"HX-Request": "true"}).status_code
+            == 404
+        )
+        assert (
+            client.post("/api/memories/999999/promote", headers={"HX-Request": "true"}).status_code
+            == 404
+        )

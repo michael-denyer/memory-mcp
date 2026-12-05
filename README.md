@@ -147,6 +147,9 @@ memory-mcp-cli dashboard    # Opens at http://localhost:8765
 ![Dashboard](docs/images/dashboard.png)
 
 Browse memories, hot cache, injection history, sessions, and the knowledge graph.
+Dashboard search is read-only. For a remote bind, set `MEMORY_MCP_DASHBOARD_HOSTS`
+to a JSON list of trusted hostnames and `MEMORY_MCP_DASHBOARD_PASSWORD` to a
+password. Use the username `memory` and serve the dashboard over HTTPS.
 
 ## How to Use
 

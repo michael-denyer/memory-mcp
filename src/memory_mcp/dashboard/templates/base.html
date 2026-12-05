@@ -136,6 +136,13 @@
 
     <!-- Auto-refresh script -->
     <script>
+        document.body.addEventListener('htmx:responseError', event => {
+            const status = event.detail.xhr.status;
+            const message = status === 404 ? 'This memory no longer exists.'
+                : status === 409 ? 'Check the promotion status and available cache slots.'
+                : 'Dashboard request failed (HTTP ' + status + ').';
+            window.alert(message);
+        });
         (function() {
             const toggle = document.getElementById('auto-refresh-toggle');
             const label = document.getElementById('auto-refresh-label');

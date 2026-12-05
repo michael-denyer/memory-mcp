@@ -2,12 +2,15 @@
 
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
     """Memory MCP configuration."""
+
+    dashboard_hosts: list[str] = Field(default_factory=list)
+    dashboard_password: SecretStr | None = None
 
     # Database
     db_path: Path = Field(
