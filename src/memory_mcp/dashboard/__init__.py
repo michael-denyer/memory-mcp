@@ -15,8 +15,20 @@ def run_dashboard(
     """
     import uvicorn
 
+    from memory_mcp.config import get_settings
+    from memory_mcp.dashboard.security import LOOPBACK
+
+    if host not in LOOPBACK:
+        settings = get_settings()
+        if not settings.dashboard_password or not settings.dashboard_hosts:
+            raise ValueError(
+                "Remote binding requires MEMORY_MCP_DASHBOARD_HOSTS and "
+                "MEMORY_MCP_DASHBOARD_PASSWORD"
+            )
+
     uvicorn.run(
-        "memory_mcp.dashboard.app:app" if reload else "memory_mcp.dashboard.app:app",
+        "memory_mcp.dashboard.app:app",
+        access_log=False,
         host=host,
         port=port,
         reload=reload,

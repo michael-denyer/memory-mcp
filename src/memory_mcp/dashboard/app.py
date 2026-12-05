@@ -4,106 +4,39 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import fastmcp
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from memory_mcp import __version__
 from memory_mcp.config import get_settings
+from memory_mcp.dashboard.security import check_request
 from memory_mcp.storage import MemoryType, Storage
+from memory_mcp.storage.dashboard import (
+    _count_injections,
+    _get_injection_stats,
+    _get_injections,
+    _get_memory_relationships,
+    _get_session,
+    _get_session_memories,
+    _get_sessions,
+    get_projects,
+    graph_data,
+    memory_page,
+    stats_history,
+)
 
 # Template and static asset directories
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 templates = Jinja2Templates(directory=TEMPLATE_DIR)
 
-# Global storage instance
-storage: Storage | None = None
+router = APIRouter()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Manage storage lifecycle."""
-    global storage
-    settings = get_settings()
-    storage = Storage(settings)
-    yield
-    if storage:
-        storage.close()
-
-
-app = FastAPI(
-    title="Memory MCP Dashboard",
-    description="Web dashboard for Memory MCP",
-    lifespan=lifespan,
-)
-
-# Serve vendored assets (compiled Tailwind CSS, htmx) so the dashboard works
-# fully offline with no CDN dependency.
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-
-def get_storage() -> Storage:
-    """Get the storage instance."""
-    if storage is None:
-        raise RuntimeError("Storage not initialized")
-    return storage
-
-
-def get_projects() -> list[dict]:
-    """Get distinct projects from memories and sessions for filtering.
-
-    Returns list of dicts with 'id' (project_id) and 'label' (display name).
-    Combines project_id from memories and project_path from sessions.
-    """
-    s = get_storage()
-    with s._connection() as conn:
-        # Get distinct project_ids from memories
-        memory_projects = conn.execute(
-            """
-            SELECT DISTINCT project_id
-            FROM memories
-            WHERE project_id IS NOT NULL AND project_id != ''
-            """
-        ).fetchall()
-
-        # Get distinct project_paths from sessions
-        session_projects = conn.execute(
-            """
-            SELECT DISTINCT project_path
-            FROM sessions
-            WHERE project_path IS NOT NULL AND project_path != ''
-            """
-        ).fetchall()
-
-    # Combine and dedupe
-    projects = set()
-    for row in memory_projects:
-        projects.add(row["project_id"])
-    for row in session_projects:
-        projects.add(row["project_path"])
-
-    # Convert to list of dicts with id and display label
-    result = []
-    for project in sorted(projects):
-        # Create a short label from the project path/id
-        label = project
-        if "/" in project:
-            parts = project.split("/")
-            # For paths like /Users/foo/bar, show just "bar"
-            # For github/owner/repo, show "owner/repo"
-            if parts[0] == "" and len(parts) > 1:
-                # Absolute path - show last component
-                label = parts[-1]
-            elif parts[0] == "github" and len(parts) >= 3:
-                # GitHub format - show owner/repo
-                label = "/".join(parts[1:])
-            else:
-                label = parts[-1]
-        result.append({"id": project, "label": label})
-
-    return result
+def get_storage(request: Request) -> Storage:
+    return request.app.state.storage
 
 
 def format_bytes(size: int | float) -> str:
@@ -152,15 +85,15 @@ templates.env.filters["type_value"] = get_type_value
 # ============================================================================
 
 
-@app.get("/", response_class=HTMLResponse)
-async def index(request: Request) -> HTMLResponse:
+@router.get("/", response_class=HTMLResponse)
+def index(request: Request) -> HTMLResponse:
     """Overview page with stats cards."""
-    s = get_storage()
+    s = get_storage(request)
     stats = s.get_stats()
     hot_stats = s.get_hot_cache_stats()
 
     # Calculate DB size
-    db_path = get_settings().db_path
+    db_path = s.db_path
     db_size = db_path.stat().st_size if db_path.exists() else 0
 
     return templates.TemplateResponse(
@@ -175,11 +108,11 @@ async def index(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/hot-cache", response_class=HTMLResponse)
-async def hot_cache_page(request: Request) -> HTMLResponse:
+@router.get("/hot-cache", response_class=HTMLResponse)
+def hot_cache_page(request: Request) -> HTMLResponse:
     """Hot cache management page."""
-    s = get_storage()
-    settings = get_settings()
+    s = get_storage(request)
+    settings = s.settings
     promoted_memories = s.get_promoted_memories()
     promoted_stats = s.get_promoted_stats()
     hot_cache = s.get_hot_cache()
@@ -208,24 +141,21 @@ def _parse_memory_type(type_str: str | None) -> MemoryType | None:
         return None
 
 
-@app.get("/memories", response_class=HTMLResponse)
-async def memories_page(
+@router.get("/memories", response_class=HTMLResponse)
+def memories_page(
     request: Request,
     type_filter: str | None = None,
     project_filter: str | None = None,
-    page: int = 1,
-    limit: int = 20,
+    page: int = Query(1, ge=1, le=1000000),
+    limit: int = Query(20, ge=1, le=100),
 ) -> HTMLResponse:
     """Memory browser page."""
-    s = get_storage()
+    s = get_storage(request)
     offset = (page - 1) * limit
     mem_type = _parse_memory_type(type_filter)
-    memories = s.list_memories(
-        limit=limit, offset=offset, memory_type=mem_type, project_id=project_filter
-    )
-    total = _count_memories(s, mem_type, project_filter)
+    memories, total = memory_page(s, "", mem_type, project_filter, limit, offset)
     total_pages = max(1, (total + limit - 1) // limit)
-    projects = get_projects()
+    projects = get_projects(s)
 
     return templates.TemplateResponse(
         request,
@@ -244,28 +174,18 @@ async def memories_page(
     )
 
 
-def _count_memories(
-    s: Storage, memory_type: MemoryType | None = None, project_id: str | None = None
-) -> int:
-    """Count memories with optional type and project filters."""
-    with s._connection() as conn:
-        predicate, params = s.list_scope(project_id, memory_type).sql()
-        query = f"SELECT COUNT(*) FROM memories m WHERE {predicate}"
-        return conn.execute(query, params).fetchone()[0]
-
-
 # ============================================================================
 # HTMX API Endpoints
 # ============================================================================
 
 
-@app.get("/api/stats", response_class=HTMLResponse)
-async def api_stats(request: Request) -> HTMLResponse:
+@router.get("/api/stats", response_class=HTMLResponse)
+def api_stats(request: Request) -> HTMLResponse:
     """Return stats cards partial for HTMX polling."""
-    s = get_storage()
+    s = get_storage(request)
     stats = s.get_stats()
     hot_stats = s.get_hot_cache_stats()
-    db_path = get_settings().db_path
+    db_path = s.db_path
     db_size = db_path.stat().st_size if db_path.exists() else 0
 
     return templates.TemplateResponse(
@@ -279,21 +199,29 @@ async def api_stats(request: Request) -> HTMLResponse:
     )
 
 
-@app.post("/api/hot-cache/{memory_id}/demote", response_class=HTMLResponse)
-async def api_demote(memory_id: int, request: Request) -> HTMLResponse:
+def _mutate(s: Storage, memory_id: int, action):
+    with s.transaction():
+        if not action(memory_id):
+            if s.get_memory(memory_id) is None:
+                raise HTTPException(404, "Memory no longer exists")
+            raise HTTPException(409, "Check the promotion status and available cache slots")
+        return s.get_memory(memory_id)
+
+
+@router.post("/api/hot-cache/{memory_id}/demote", response_class=HTMLResponse)
+def api_demote(memory_id: int, request: Request) -> HTMLResponse:
     """Demote a memory from hot cache."""
-    s = get_storage()
-    s.demote_from_hot(memory_id)
+    s = get_storage(request)
+    _mutate(s, memory_id, s.demote_from_hot)
     # Return empty response - HTMX will remove the row
     return HTMLResponse(content="")
 
 
-@app.post("/api/hot-cache/{memory_id}/pin", response_class=HTMLResponse)
-async def api_pin(memory_id: int, request: Request) -> HTMLResponse:
+@router.post("/api/hot-cache/{memory_id}/pin", response_class=HTMLResponse)
+def api_pin(memory_id: int, request: Request) -> HTMLResponse:
     """Pin a memory in hot cache."""
-    s = get_storage()
-    s.pin_memory(memory_id)
-    memory = s.get_memory(memory_id)
+    s = get_storage(request)
+    memory = _mutate(s, memory_id, s.pin_memory)
     return templates.TemplateResponse(
         request,
         "partials/hot_item.html",
@@ -301,12 +229,11 @@ async def api_pin(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.post("/api/hot-cache/{memory_id}/unpin", response_class=HTMLResponse)
-async def api_unpin(memory_id: int, request: Request) -> HTMLResponse:
+@router.post("/api/hot-cache/{memory_id}/unpin", response_class=HTMLResponse)
+def api_unpin(memory_id: int, request: Request) -> HTMLResponse:
     """Unpin a memory in hot cache."""
-    s = get_storage()
-    s.unpin_memory(memory_id)
-    memory = s.get_memory(memory_id)
+    s = get_storage(request)
+    memory = _mutate(s, memory_id, s.unpin_memory)
     return templates.TemplateResponse(
         request,
         "partials/hot_item.html",
@@ -314,32 +241,21 @@ async def api_unpin(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/memories/search", response_class=HTMLResponse)
-async def api_search(
+@router.get("/api/memories/search", response_class=HTMLResponse)
+def api_search(
     request: Request,
-    query: str = "",
+    query: str = Query("", max_length=10000),
     type_filter: str | None = None,
     project_filter: str | None = None,
-    page: int = 1,
-    limit: int = 20,
+    page: int = Query(1, ge=1, le=1000000),
+    limit: int = Query(20, ge=1, le=100),
 ) -> HTMLResponse:
     """Search memories and return table partial."""
-    s = get_storage()
+    s = get_storage(request)
     offset = (page - 1) * limit
     mem_type = _parse_memory_type(type_filter)
 
-    if query.strip():
-        # Semantic search
-        memories, total = s.search_page(
-            query, s.list_scope(project_filter, mem_type), limit, offset
-        )
-    else:
-        # List with filter
-        memories = s.list_memories(
-            limit=limit, offset=offset, memory_type=mem_type, project_id=project_filter
-        )
-        total = _count_memories(s, mem_type, project_filter)
-
+    memories, total = memory_page(s, query, mem_type, project_filter, limit, offset)
     total_pages = max(1, (total + limit - 1) // limit)
 
     return templates.TemplateResponse(
@@ -358,12 +274,11 @@ async def api_search(
     )
 
 
-@app.post("/api/memories/{memory_id}/promote", response_class=HTMLResponse)
-async def api_promote(memory_id: int, request: Request) -> HTMLResponse:
+@router.post("/api/memories/{memory_id}/promote", response_class=HTMLResponse)
+def api_promote(memory_id: int, request: Request) -> HTMLResponse:
     """Promote a memory to hot cache."""
-    s = get_storage()
-    s.promote_to_hot(memory_id)
-    memory = s.get_memory(memory_id)
+    s = get_storage(request)
+    memory = _mutate(s, memory_id, s.promote_to_hot)
     return templates.TemplateResponse(
         request,
         "partials/memory_row.html",
@@ -371,68 +286,21 @@ async def api_promote(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.delete("/api/memories/{memory_id}", response_class=HTMLResponse)
-async def api_delete(memory_id: int, request: Request) -> HTMLResponse:
+@router.delete("/api/memories/{memory_id}", response_class=HTMLResponse)
+def api_delete(memory_id: int, request: Request) -> HTMLResponse:
     """Delete a memory."""
-    s = get_storage()
-    s.delete_memory(memory_id)
+    s = get_storage(request)
+    _mutate(s, memory_id, s.delete_memory)
     return HTMLResponse(content="")
 
 
-def _snippet(text: str, length: int = 80) -> str:
-    """Truncate text to a short snippet for relationship display."""
-    return text[:length] + "..." if len(text) > length else text
-
-
-def _get_memory_relationships(s: Storage, memory_id: int) -> tuple[list[dict], list[dict]]:
-    """Get outgoing and incoming relationships with the other side's snippet.
-
-    Returns:
-        (outgoing, incoming) lists of {id, snippet, relation_type}, where id is
-        the linked memory's id and snippet is its content truncated to ~80 chars.
-    """
-    with s._connection() as conn:
-        out_rows = conn.execute(
-            """
-            SELECT m.id AS other_id, m.content AS other_content, r.relation_type
-            FROM memory_relationships r
-            JOIN memories m ON m.id = r.to_memory_id
-            WHERE r.from_memory_id = ?
-            ORDER BY r.id
-            """,
-            (memory_id,),
-        ).fetchall()
-        in_rows = conn.execute(
-            """
-            SELECT m.id AS other_id, m.content AS other_content, r.relation_type
-            FROM memory_relationships r
-            JOIN memories m ON m.id = r.from_memory_id
-            WHERE r.to_memory_id = ?
-            ORDER BY r.id
-            """,
-            (memory_id,),
-        ).fetchall()
-
-    def shape(rows: list) -> list[dict]:
-        return [
-            {
-                "id": row["other_id"],
-                "snippet": _snippet(row["other_content"]),
-                "relation_type": row["relation_type"],
-            }
-            for row in rows
-        ]
-
-    return shape(out_rows), shape(in_rows)
-
-
-@app.get("/api/memories/{memory_id}/detail", response_class=HTMLResponse)
-async def api_memory_detail(memory_id: int, request: Request) -> HTMLResponse:
+@router.get("/api/memories/{memory_id}/detail", response_class=HTMLResponse)
+def api_memory_detail(memory_id: int, request: Request) -> HTMLResponse:
     """Return an expandable detail cell for a memory row.
 
     Unknown ids return an empty 200 body so an HTMX swap is a no-op.
     """
-    s = get_storage()
+    s = get_storage(request)
     memory = s.get_memory(memory_id)
     if memory is None:
         return HTMLResponse(content="")
@@ -448,10 +316,10 @@ async def api_memory_detail(memory_id: int, request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/promoted", response_class=HTMLResponse)
-async def api_promoted_list(request: Request) -> HTMLResponse:
+@router.get("/api/promoted", response_class=HTMLResponse)
+def api_promoted_list(request: Request) -> HTMLResponse:
     """Return the promoted-memories list partial (refreshable via HTMX)."""
-    s = get_storage()
+    s = get_storage(request)
     return templates.TemplateResponse(
         request,
         "partials/hot_list.html",
@@ -459,10 +327,10 @@ async def api_promoted_list(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/hot-cache/items", response_class=HTMLResponse)
-async def api_hot_cache_items(request: Request) -> HTMLResponse:
+@router.get("/api/hot-cache/items", response_class=HTMLResponse)
+def api_hot_cache_items(request: Request) -> HTMLResponse:
     """Return the session-aware hot-cache list partial (refreshable via HTMX)."""
-    s = get_storage()
+    s = get_storage(request)
     return templates.TemplateResponse(
         request,
         "partials/hot_cache_list.html",
@@ -475,83 +343,14 @@ async def api_hot_cache_items(request: Request) -> HTMLResponse:
 # ============================================================================
 
 
-def _get_injection_stats(s: Storage) -> dict:
-    """Get injection statistics counted from the actual logged resource values.
-
-    ``by_resource`` is an all-time GROUP BY resource, so every resource that has
-    logged an injection ('hot-cache', 'recall') is represented.
-    """
-    with s._connection() as conn:
-        today = conn.execute(
-            "SELECT COUNT(*) FROM injection_log WHERE injected_at >= date('now')"
-        ).fetchone()[0]
-        week = conn.execute(
-            "SELECT COUNT(*) FROM injection_log WHERE injected_at >= date('now', '-7 days')"
-        ).fetchone()[0]
-        by_resource = {
-            row["resource"]: row["count"]
-            for row in conn.execute(
-                "SELECT resource, COUNT(*) as count FROM injection_log GROUP BY resource"
-            )
-        }
-    return {"today": today, "week": week, "by_resource": by_resource}
-
-
-def _count_injections(s: Storage, days: int = 7, resource: str | None = None) -> int:
-    """Count injections matching the same day-window and resource filter as the list."""
-    params: list = [f"-{days} days"]
-    resource_filter = ""
-    if resource:
-        resource_filter = "AND resource = ?"
-        params.append(resource)
-    with s._connection() as conn:
-        return conn.execute(
-            f"SELECT COUNT(*) FROM injection_log "
-            f"WHERE injected_at >= datetime('now', ?) {resource_filter}",
-            params,
-        ).fetchone()[0]
-
-
-def _get_injections(
-    s: Storage,
-    days: int = 7,
-    resource: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
-) -> list[dict]:
-    """Get recent injections with memory content."""
-    params: list = [f"-{days} days"]
-    resource_filter = ""
-    if resource:
-        resource_filter = "AND il.resource = ?"
-        params.append(resource)
-    params.extend([limit, offset])
-
-    with s._connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT il.id, il.memory_id, il.resource, il.injected_at, il.session_id,
-                   m.content
-            FROM injection_log il
-            LEFT JOIN memories m ON m.id = il.memory_id
-            WHERE il.injected_at >= datetime('now', ?)
-            {resource_filter}
-            ORDER BY il.injected_at DESC
-            LIMIT ? OFFSET ?
-            """,
-            params,
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-
-@app.get("/injections", response_class=HTMLResponse)
-async def injections_page(
+@router.get("/injections", response_class=HTMLResponse)
+def injections_page(
     request: Request,
     resource_filter: str | None = None,
-    days: int = 7,
+    days: int = Query(7, ge=1, le=3650),
 ) -> HTMLResponse:
     """Injection history page."""
-    s = get_storage()
+    s = get_storage(request)
     injection_stats = _get_injection_stats(s)
     limit = 50
     injections = _get_injections(s, days=days, resource=resource_filter, limit=limit)
@@ -574,16 +373,16 @@ async def injections_page(
     )
 
 
-@app.get("/api/injections", response_class=HTMLResponse)
-async def api_injections(
+@router.get("/api/injections", response_class=HTMLResponse)
+def api_injections(
     request: Request,
     resource_filter: str | None = None,
-    days: int = 7,
-    page: int = 1,
-    limit: int = 50,
+    days: int = Query(7, ge=1, le=3650),
+    page: int = Query(1, ge=1, le=1000000),
+    limit: int = Query(50, ge=1, le=100),
 ) -> HTMLResponse:
     """Return injections table partial."""
-    s = get_storage()
+    s = get_storage(request)
     offset = (page - 1) * limit
     injections = _get_injections(s, days=days, resource=resource_filter, limit=limit, offset=offset)
 
@@ -606,64 +405,10 @@ async def api_injections(
 # ============================================================================
 
 
-def _get_sessions(s: Storage, limit: int = 50) -> list[dict]:
-    """Get recent sessions with memory counts."""
-    with s._connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT
-                s.id as session_id,
-                s.project_path,
-                s.topic,
-                s.started_at as created_at,
-                s.last_activity_at as ended_at,
-                COUNT(m.id) as memory_count,
-                SUM(CASE WHEN m.is_hot = 1 THEN 1 ELSE 0 END) as hot_count
-            FROM sessions s
-            LEFT JOIN memories m ON m.session_id = s.id
-            GROUP BY s.id
-            ORDER BY s.started_at DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-        return [dict(row) for row in rows]
-
-
-def _get_session(s: Storage, session_id: str) -> dict | None:
-    """Get a single session by ID."""
-    with s._connection() as conn:
-        row = conn.execute(
-            """
-            SELECT id as session_id, project_path, topic,
-                   started_at as created_at, last_activity_at as ended_at
-            FROM sessions
-            WHERE id = ?
-            """,
-            (session_id,),
-        ).fetchone()
-        return dict(row) if row else None
-
-
-def _get_session_memories(s: Storage, session_id: str) -> list[dict]:
-    """Get all memories for a session."""
-    with s._connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT m.*
-            FROM memories m
-            WHERE m.session_id = ?
-            ORDER BY m.created_at DESC
-            """,
-            (session_id,),
-        ).fetchall()
-        return [dict(row) for row in rows]
-
-
-@app.get("/sessions", response_class=HTMLResponse)
-async def sessions_page(request: Request) -> HTMLResponse:
+@router.get("/sessions", response_class=HTMLResponse)
+def sessions_page(request: Request) -> HTMLResponse:
     """Sessions list page."""
-    s = get_storage()
+    s = get_storage(request)
     sessions = _get_sessions(s)
     cross_patterns = s.get_cross_session_patterns(min_sessions=2)
 
@@ -678,10 +423,10 @@ async def sessions_page(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/sessions/{session_id}", response_class=HTMLResponse)
-async def session_detail_page(session_id: str, request: Request) -> HTMLResponse:
+@router.get("/sessions/{session_id}", response_class=HTMLResponse)
+def session_detail_page(session_id: str, request: Request) -> HTMLResponse:
     """Session detail page."""
-    s = get_storage()
+    s = get_storage(request)
     session = _get_session(s, session_id)
     if not session:
         return HTMLResponse(content="Session not found", status_code=404)
@@ -704,36 +449,15 @@ async def session_detail_page(session_id: str, request: Request) -> HTMLResponse
 # ============================================================================
 
 
-@app.get("/api/stats/history")
-async def api_stats_history(days: int = 30):
-    """Get memory counts by day for time-series charts."""
-    s = get_storage()
-    with s._connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT
-                date(created_at) as day,
-                COUNT(*) as count,
-                SUM(CASE WHEN is_hot = 1 THEN 1 ELSE 0 END) as hot_count
-            FROM memories
-            WHERE created_at >= date('now', ?)
-            GROUP BY date(created_at)
-            ORDER BY day
-            """,
-            (f"-{days} days",),
-        ).fetchall()
-        return {"days": [dict(row) for row in rows]}
-
-
 # ============================================================================
 # Knowledge Graph Page and API
 # ============================================================================
 
 
-@app.get("/graph", response_class=HTMLResponse)
-async def graph_page(request: Request) -> HTMLResponse:
+@router.get("/graph", response_class=HTMLResponse)
+def graph_page(request: Request) -> HTMLResponse:
     """Knowledge graph visualization page."""
-    s = get_storage()
+    s = get_storage(request)
     stats = s.get_relationship_stats()
 
     return templates.TemplateResponse(
@@ -746,50 +470,31 @@ async def graph_page(request: Request) -> HTMLResponse:
     )
 
 
-@app.get("/api/graph")
-async def api_graph_data(limit: int = 100):
-    """Get knowledge graph data for visualization."""
-    s = get_storage()
-    with s._connection() as conn:
-        nodes_rows = conn.execute(
-            """
-            SELECT DISTINCT m.id, m.content, m.memory_type
-            FROM memories m
-            WHERE m.id IN (
-                SELECT from_memory_id FROM memory_relationships
-                UNION
-                SELECT to_memory_id FROM memory_relationships
-            )
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
+@router.get("/api/stats/history")
+def api_stats_history(request: Request, days: int = Query(30, ge=1, le=3650)):
+    return stats_history(get_storage(request), days)
 
-        edges_rows = conn.execute(
-            """
-            SELECT from_memory_id, to_memory_id, relation_type
-            FROM memory_relationships
-            LIMIT ?
-            """,
-            (limit * 2,),
-        ).fetchall()
 
-    nodes = [
-        {
-            "id": row["id"],
-            "label": row["content"][:40] + "..." if len(row["content"]) > 40 else row["content"],
-            "type": row["memory_type"],
-        }
-        for row in nodes_rows
-    ]
+@router.get("/api/graph")
+def api_graph_data(request: Request, limit: int = Query(100, ge=1, le=1000)):
+    return graph_data(get_storage(request), limit)
 
-    edges = [
-        {
-            "from": row["from_memory_id"],
-            "to": row["to_memory_id"],
-            "type": row["relation_type"],
-        }
-        for row in edges_rows
-    ]
 
-    return {"nodes": nodes, "edges": edges}
+def create_app(storage: Storage | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.storage = storage or Storage(get_settings())
+        try:
+            yield
+        finally:
+            if storage is None:
+                app.state.storage.close()
+
+    app = FastAPI(title="Memory MCP Dashboard", lifespan=lifespan)
+    app.middleware("http")(check_request)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.include_router(router)
+    return app
+
+
+app = create_app()
