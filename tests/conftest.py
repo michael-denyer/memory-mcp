@@ -72,3 +72,15 @@ def temp_settings():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         yield Settings(db_path=db_path)
+
+
+@pytest.fixture
+def storage(tmp_path):
+    """Use a fresh database for each operation and regression."""
+    from memory_mcp.storage import Storage
+
+    db = Storage(Settings(db_path=tmp_path / "test.db", semantic_dedup_enabled=False))
+    try:
+        yield db
+    finally:
+        db.close()
