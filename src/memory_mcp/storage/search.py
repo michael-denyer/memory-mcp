@@ -324,7 +324,8 @@ class SearchMixin:
 
         query_embedding = self._embedding_engine.embed(query)
 
-        with self._connection() as conn:
+        with self.transaction() as conn:
+            self._validate_vector_space(conn)
             # Build query with optional type and project filters
             # Include all Memory fields for accurate response mapping
             base_select = """

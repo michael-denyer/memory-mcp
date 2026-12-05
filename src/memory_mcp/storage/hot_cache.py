@@ -27,72 +27,16 @@ class HotCacheMixin:
     """Mixin providing hot cache methods for Storage."""
 
     # Type stub for attribute defined in Storage.__init__
-    _hot_cache_metrics: HotCacheMetrics | None
-
-    _METRIC_FIELDS = ("hits", "misses", "evictions", "promotions")
-
-    def _migrate_legacy_metrics_if_needed(self, conn: sqlite3.Connection) -> None:
-        """One-time migration from JSON hot_cache_metrics blob to atomic keys."""
-        row = conn.execute("SELECT value FROM metadata WHERE key = 'hot_cache_metrics'").fetchone()
-        if not row:
-            return
-        try:
-            data = json.loads(row["value"])
-        except (ValueError, TypeError):
-            data = {}
-        for field in self._METRIC_FIELDS:
-            val = int(data.get(field, 0) or 0)
-            if val:
-                conn.execute(
-                    """
-                    INSERT INTO metadata (key, value) VALUES (?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        value = CAST(CAST(value AS INTEGER) + excluded.value AS TEXT)
-                    """,
-                    (f"hot_cache_metric:{field}", str(val)),
-                )
-        conn.execute("DELETE FROM metadata WHERE key = 'hot_cache_metrics'")
-
-    def _increment_hot_cache_metric(
-        self, conn: sqlite3.Connection, field: str, delta: int = 1
-    ) -> None:
-        """Atomically increment a hot-cache counter inside the caller's transaction."""
-        self._migrate_legacy_metrics_if_needed(conn)
+    @staticmethod
+    def _increment_metric(conn: sqlite3.Connection, name: str) -> None:
+        path = f"$.{name}"
         conn.execute(
-            """
-            INSERT INTO metadata (key, value) VALUES (?, ?)
-            ON CONFLICT(key) DO UPDATE SET
-                value = CAST(CAST(value AS INTEGER) + ? AS TEXT)
-            """,
-            (f"hot_cache_metric:{field}", str(delta), delta),
+            """INSERT INTO metadata (key, value) VALUES ('hot_cache_metrics', json_object(?,1))
+               ON CONFLICT(key) DO UPDATE SET value=json_set(
+                   value, ?, COALESCE(json_extract(value, ?), 0)+1
+               )""",
+            (name, path, path),
         )
-
-    def _read_hot_cache_metrics(self) -> HotCacheMetrics:
-        """Read current cross-process hot cache counters directly from SQLite."""
-        with self._connection() as conn:
-            keys = [f"hot_cache_metric:{f}" for f in self._METRIC_FIELDS]
-            placeholders = ",".join("?" * len(keys))
-            rows = conn.execute(
-                f"SELECT key, value FROM metadata WHERE key IN ({placeholders})",
-                keys,
-            ).fetchall()
-            counts = {row["key"].split(":", 1)[1]: int(row["value"]) for row in rows}
-            legacy = conn.execute(
-                "SELECT value FROM metadata WHERE key = 'hot_cache_metrics'"
-            ).fetchone()
-            if legacy:
-                try:
-                    data = json.loads(legacy["value"])
-                    for field in self._METRIC_FIELDS:
-                        counts[field] = counts.get(field, 0) + int(data.get(field, 0) or 0)
-                except (ValueError, TypeError):
-                    pass
-            return HotCacheMetrics(
-                hits=counts.get("hits", 0),
-                misses=counts.get("misses", 0),
-                evictions=counts.get("evictions", 0),
-                promotions=counts.get("promotions", 0),
-            )
 
     def _ensure_hot_cache_metrics(self) -> HotCacheMetrics:
         """Return fresh hot cache metrics from SQLite."""
@@ -195,21 +139,25 @@ class HotCacheMixin:
     def record_hot_cache_hit(self) -> None:
         """Record a hot cache hit (resource was read with content)."""
         with self.transaction() as conn:
-            self._increment_hot_cache_metric(conn, "hits")
+            self._increment_metric(conn, "hits")
 
     def record_hot_cache_miss(self) -> None:
         """Record a hot cache miss (resource was read but empty)."""
         with self.transaction() as conn:
-            self._increment_hot_cache_metric(conn, "misses")
+            self._increment_metric(conn, "misses")
 
     def get_hot_cache_metrics(self) -> HotCacheMetrics:
         """Get current hot cache metrics."""
-        return self._read_hot_cache_metrics()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM metadata WHERE key='hot_cache_metrics'"
+            ).fetchone()
+            return HotCacheMetrics(**json.loads(row[0])) if row else HotCacheMetrics()
 
     def get_promoted_stats(self) -> dict:
         """Get promoted memories statistics including metrics and computed values."""
         promoted = self.get_promoted_memories()
-        metrics = self._ensure_hot_cache_metrics().to_dict()
+        metrics = self.get_hot_cache_metrics().to_dict()
 
         # Compute average hot score
         avg_score = 0.0
@@ -300,7 +248,7 @@ class HotCacheMixin:
                     "UPDATE memories SET is_hot = 0, promotion_source = NULL WHERE id = ?",
                     (evict_id,),
                 )
-                self._increment_hot_cache_metric(conn, "evictions")
+                self._increment_metric(conn, "evictions")
                 # Eviction indicates cache pressure - log as warning
                 log.warning(
                     "Evicted memory id={} from hot cache (cache pressure, {} items)",
@@ -319,7 +267,7 @@ class HotCacheMixin:
             )
             promoted = cursor.rowcount > 0
             if promoted:
-                self._increment_hot_cache_metric(conn, "promotions")
+                self._increment_metric(conn, "promotions")
                 # Manual promotions are user actions (INFO), auto-promotions are routine (DEBUG)
                 if promotion_source == PromotionSource.MANUAL:
                     log.info(
@@ -378,7 +326,7 @@ class HotCacheMixin:
         demoted_ids = []
         base_demotion_days = self.settings.demotion_days
 
-        with self._connection() as conn:
+        with self.transaction() as conn:
             # Fetch all non-pinned hot memories with their category and last access
             rows = conn.execute(
                 """
@@ -404,33 +352,33 @@ class HotCacheMixin:
                         (row["id"], category, effective_demotion_days, days_since_access)
                     )
 
-        # Demote each (outside the read transaction)
-        for memory_id, category, effective_days, days_since in stale_candidates:
-            if self.demote_from_hot(memory_id):
-                demoted_ids.append(memory_id)
-                log.info(
-                    "Auto-demoted stale memory id={} (category={}, days={}, threshold={})",
-                    memory_id,
-                    category,
-                    days_since,
-                    effective_days,
-                )
+            # Demote each (outside the read transaction)
+            for memory_id, category, effective_days, days_since in stale_candidates:
+                if self.demote_from_hot(memory_id):
+                    demoted_ids.append(memory_id)
+                    log.info(
+                        "Auto-demoted stale memory id={} (category={}, days={}, threshold={})",
+                        memory_id,
+                        category,
+                        days_since,
+                        effective_days,
+                    )
 
-        # Record summary audit entry for batch demotion
-        if demoted_ids:
-            with self.transaction() as conn:
-                self._record_audit(
-                    conn,
-                    AuditOperation.DEMOTE_STALE,
-                    details=json.dumps(
-                        {
-                            "count": len(demoted_ids),
-                            "memory_ids": demoted_ids,
-                            "base_demotion_days": base_demotion_days,
-                            "note": "Category-aware thresholds applied",
-                        }
-                    ),
-                )
+            # Record summary audit entry for batch demotion
+            if demoted_ids:
+                with self.transaction() as conn:
+                    self._record_audit(
+                        conn,
+                        AuditOperation.DEMOTE_STALE,
+                        details=json.dumps(
+                            {
+                                "count": len(demoted_ids),
+                                "memory_ids": demoted_ids,
+                                "base_demotion_days": base_demotion_days,
+                                "note": "Category-aware thresholds applied",
+                            }
+                        ),
+                    )
 
         return demoted_ids
 

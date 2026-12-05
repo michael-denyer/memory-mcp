@@ -221,6 +221,7 @@ class MemoryCrudMixin:
             if repeat:
                 return repeat
 
+            self._validate_vector_space(conn)
             extracted_at = utc_now().isoformat() if source == MemorySource.MINED else None
             cursor = conn.execute(
                 """
@@ -237,7 +238,7 @@ class MemoryCrudMixin:
                     hash_val,
                     memory_type.value,
                     source.value,
-                    int(is_hot),
+                    0,
                     trust_score,
                     importance_score,
                     source_log_id,
@@ -276,6 +277,8 @@ class MemoryCrudMixin:
                 )
 
             # Auto-link to related memories (builds knowledge graph automatically)
+            if is_hot and not self.promote_to_hot(memory_id):
+                raise ValidationError("Hot cache is full of pinned memories")
             self._link_neighbors(conn, memory_id, embedding, project_id)
             return Admission(memory_id, True)
 
@@ -509,6 +512,7 @@ class MemoryCrudMixin:
                 )
 
             if new_embedding is not None:
+                self._validate_vector_space(conn)
                 conn.execute("DELETE FROM memory_vectors WHERE rowid = ?", (memory_id,))
                 conn.execute(
                     "INSERT INTO memory_vectors (rowid, embedding) VALUES (?, ?)",

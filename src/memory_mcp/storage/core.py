@@ -22,7 +22,6 @@ from memory_mcp.migrations import (
     get_vector_schema,
     run_migrations,
 )
-from memory_mcp.models import HotCacheMetrics
 
 # Import all mixins
 from memory_mcp.storage.audit import AuditMixin
@@ -86,7 +85,6 @@ class Storage(
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()  # Reentrant lock for nested calls
         self._embedding_engine_instance: EmbeddingEngineType | None = None
-        self._hot_cache_metrics: HotCacheMetrics | None = None  # Lazy-loaded from DB
         log.info("Storage initialized with db_path={}", self.settings.db_path)
 
     @property
@@ -109,124 +107,107 @@ class Storage(
     def db_path(self) -> Path:
         return self.settings.db_path
 
+    def _open(self, *, repair: bool = False) -> sqlite3.Connection:
+        ensure_data_dir(self.settings)
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            check_schema_version(conn)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+            self._init_schema(conn, repair=repair)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
+
     def _get_connection(self) -> sqlite3.Connection:
-        """Get or create database connection. Must be called with lock held."""
         if self._conn is None:
-            ensure_data_dir(self.settings)
-            self._conn = sqlite3.connect(
-                str(self.db_path),
-                check_same_thread=False,
-                timeout=30.0,  # Wait up to 30s for locks
-            )
-            self._conn.row_factory = sqlite3.Row
-
-            # Enable WAL mode for better concurrency
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA busy_timeout=30000")  # 30s busy timeout
-            self._conn.execute("PRAGMA foreign_keys=ON")  # Enable cascade deletes
-
-            # Load sqlite-vec extension
-            self._conn.enable_load_extension(True)
-            sqlite_vec.load(self._conn)
-            self._conn.enable_load_extension(False)
-
-            # Initialize schema
-            self._init_schema()
+            self._conn = self._open()
         return self._conn
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
-        """Context manager for read operations with thread safety."""
         with self._lock:
             yield self._get_connection()
 
-    def _init_schema(self) -> None:
-        """Initialize database schema with version tracking."""
-        conn = self._conn
-        if conn is None:
-            return
+    @contextmanager
+    def _repair_connection(self) -> Iterator[sqlite3.Connection]:
+        """Only explicit vector maintenance may open an old vector space."""
+        with self._lock:
+            conn = self._conn or self._open(repair=True)
+            try:
+                if conn.in_transaction:
+                    raise RuntimeError("Vector maintenance requires its own transaction")
+                yield conn
+            finally:
+                if conn is not self._conn:
+                    conn.close()
 
-        # Check existing schema version before applying migrations
-        check_schema_version(conn)
+    def _init_schema(self, conn: sqlite3.Connection, *, repair: bool) -> None:
+        # Start inside executescript so its implicit commit cannot split migration.
+        with conn:
+            conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+            check_schema_version(conn)
+            conn.execute(get_vector_schema(self.settings.embedding_dim))
+            if not repair:
+                self._validate_vector_space(conn)
+            version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0
+            if version < SCHEMA_VERSION:
+                run_migrations(conn, version, self.settings)
+                conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+            if not repair and not self._stored_model(conn):
+                self._set_embedding_model_info(
+                    conn, self.settings.embedding_model, self.settings.embedding_dim
+                )
 
-        # Apply base schema first (uses IF NOT EXISTS, safe to re-run)
-        conn.executescript(SCHEMA)
-        conn.execute(get_vector_schema(self.settings.embedding_dim))
+    @staticmethod
+    def _stored_model(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute("SELECT value FROM metadata WHERE key='embedding_model'").fetchone()
+        return row[0] if row else None
 
-        # Get current version for migrations (now table exists)
-        existing_version = conn.execute(
-            "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1"
-        ).fetchone()
-        current_version = existing_version[0] if existing_version else 0
-
-        # Run migrations
-        run_migrations(conn, current_version, self.settings)
-
-        # Record new schema version
-        if current_version < SCHEMA_VERSION:
-            conn.execute(
-                "INSERT OR REPLACE INTO schema_version (version) VALUES (?)",
-                (SCHEMA_VERSION,),
+    def _validate_vector_space(self, conn: sqlite3.Connection) -> None:
+        schema = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='memory_vectors'"
+        ).fetchone()[0]
+        stored = self._stored_model(conn)
+        if not stored and conn.execute("SELECT 1 FROM memory_vectors LIMIT 1").fetchone():
+            # Older stores did not record the model. Only assume the historical default.
+            stored = Settings.model_fields["embedding_model"].default
+        if f"FLOAT[{self.settings.embedding_dim}]" not in schema.upper() or (
+            stored and stored != self.settings.embedding_model
+        ):
+            raise EmbeddingDimensionError(
+                "Embedding model or dimension mismatch. Restore the previous configuration "
+                "or run memory-mcp-cli db-rebuild-vectors with the intended model and dimension."
             )
-            log.info("Database migrated from v{} to v{}", current_version, SCHEMA_VERSION)
-
-        conn.commit()
-
-        # Validate embedding dimension (fail fast, not just warn)
-        self._validate_vector_dimension(conn)
-        log.debug("Database schema initialized (version={})", SCHEMA_VERSION)
-
-    def _validate_vector_dimension(self, conn: sqlite3.Connection) -> None:
-        """Check that existing vector table matches configured dimension. Fails fast on mismatch."""
-        result = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name = 'memory_vectors'"
-        ).fetchone()
-        if result and result[0]:
-            schema_sql = result[0]
-            expected_dim = self.settings.embedding_dim
-
-            # Check if dimension in schema matches
-            if f"FLOAT[{expected_dim}]" not in schema_sql.upper():
-                # Check if there are any existing vectors
-                count = conn.execute("SELECT COUNT(*) FROM memory_vectors").fetchone()[0]
-
-                if count > 0:
-                    raise EmbeddingDimensionError(
-                        f"Embedding dimension mismatch: database has {count} vectors with "
-                        f"different dimension than configured ({expected_dim}).\n\n"
-                        f"To fix this, use one of these options:\n"
-                        f"  1. CLI: memory-mcp-cli db-rebuild-vectors\n"
-                        f"  2. MCP tool: db_rebuild_vectors()\n"
-                        f"  3. Set MEMORY_MCP_EMBEDDING_DIM to match existing vectors\n"
-                        f"  4. Delete the database: {self.db_path}"
-                    )
-                else:
-                    log.warning(
-                        "Vector table dimension mismatch but no data. Consider recreating: {}",
-                        self.db_path,
-                    )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Context manager for transactions with thread safety."""
-        with self._lock:
-            conn = self._get_connection()
+        """The outermost writer owns the commit. Nested failures undo their own work."""
+        with self._connection() as conn:
             if conn.in_transaction:
-                yield conn
-                return
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                yield conn
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
+                conn.execute("SAVEPOINT nested")
+                try:
+                    yield conn
+                except BaseException:
+                    conn.execute("ROLLBACK TO nested")
+                    raise
+                finally:
+                    conn.execute("RELEASE nested")
+            else:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
 
     def close(self) -> None:
-        """Close database connection."""
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
 
     def get_schema_version(self) -> int:
         """Get current database schema version."""
