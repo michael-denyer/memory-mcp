@@ -979,12 +979,12 @@ class TestHelpfulnessTracking:
         assert memory.used_count == 1
         assert memory.last_used_at is not None
 
-        # Multiple marks should accumulate
+        # Multiple marks on the same exposure are idempotent
         storage.mark_retrieval_used(mid)
         storage.mark_retrieval_used(mid)
 
         memory = storage.get_memory(mid)
-        assert memory.used_count == 3
+        assert memory.used_count == 1
 
     def test_mark_retrieval_used_updates_utility_score(self, storage):
         """mark_retrieval_used() should update utility_score using Bayesian formula."""
@@ -997,8 +997,7 @@ class TestHelpfulnessTracking:
         memory = storage.get_memory(mid)
         assert memory.retrieved_count == 2
         assert memory.used_count == 0
-        # utility_score starts at default 0.25 until mark_used updates it
-        assert memory.utility_score == 0.25
+        assert memory.utility_score == pytest.approx(1 / 6)
 
         # Mark as used once - this recomputes utility_score
         storage.mark_retrieval_used(mid)
@@ -1008,13 +1007,13 @@ class TestHelpfulnessTracking:
         # utility_score = (1+1)/(2+1+3) = 2/6 ≈ 0.333
         assert abs(memory.utility_score - 2 / 6) < 0.01
 
-        # Mark as used again
+        # A new delivery can earn another credit.
+        storage.recall("Python programming")
         storage.mark_retrieval_used(mid)
 
         memory = storage.get_memory(mid)
         assert memory.used_count == 2
-        # utility_score = (2+1)/(2+1+3) = 3/6 = 0.5
-        assert abs(memory.utility_score - 3 / 6) < 0.01
+        assert memory.utility_score == pytest.approx(3 / 7)
 
     def test_recall_includes_helpfulness_component(self, storage):
         """recall() should include helpfulness_component in score breakdown."""
@@ -3441,7 +3440,7 @@ class TestMarkUsedFeedsRecentRecalls:
         )
         storage.log_injection(memory_id, resource="hook", session_id="s1")
 
-        assert storage.mark_used_memories("the hint is zebra-42") == 1
+        assert storage.mark_used_memories("the hint is zebra-42", session_id="s1") == 1
 
         assert [m.id for m in storage.get_recent_recalls()] == [memory_id]
 

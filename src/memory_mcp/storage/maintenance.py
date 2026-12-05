@@ -44,6 +44,9 @@ class MaintenanceMixin:
         # Auto-demote stale hot memories (if enabled)
         demoted_ids = self.demote_stale_hot_memories()
 
+        self.cleanup_old_injections()
+        self.cleanup_old_retrieval_events()
+        self.cleanup_old_audit_logs()
         self.vacuum()
         self.analyze()
 

@@ -31,6 +31,7 @@ class MemorySource(str, Enum):
 class PromotionSource(str, Enum):
     """How a memory was promoted to hot cache."""
 
+    FEEDBACK = "feedback"
     MINED_APPROVED = "mined_approved"  # Historical promotion provenance
     MANUAL = "manual"  # Explicitly promoted by user
     AUTO_THRESHOLD = "auto_threshold"  # Auto-promoted based on access count
@@ -148,6 +149,7 @@ class Memory:
         None  # Subcategory within type (e.g., "decision", "architecture", "import")
     )
     # Helpfulness tracking (feedback loop)
+    exposure_count: int = 0  # Recall and context deliveries
     retrieved_count: int = 0  # Times returned in recall results
     used_count: int = 0  # Times marked as actually helpful
     last_used_at: datetime | None = None  # When last marked as used
