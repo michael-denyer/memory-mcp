@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Removed
+
+- Removed `memory-mcp-cli import-beads`, which imported Beads issues as memories.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added
