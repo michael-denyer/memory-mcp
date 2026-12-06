@@ -9,7 +9,7 @@ import sys
 import click
 
 from memory_mcp.cli_hooks import hot_cache, log_response, pre_compact
-from memory_mcp.cli_imports import bootstrap, import_beads, seed
+from memory_mcp.cli_imports import bootstrap, seed
 from memory_mcp.config import get_settings
 from memory_mcp.logging import get_logger
 from memory_mcp.storage import MemoryType, Storage
@@ -49,7 +49,7 @@ def cli(ctx: click.Context, use_json: bool) -> None:
     ctx.obj["json"] = use_json
 
 
-for command in (hot_cache, log_response, pre_compact, bootstrap, seed, import_beads):
+for command in (hot_cache, log_response, pre_compact, bootstrap, seed):
     cli.add_command(command)
 
 

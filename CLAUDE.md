@@ -117,7 +117,6 @@ memory-mcp
 memory-mcp-cli dashboard --port 8050
 memory-mcp-cli bootstrap
 memory-mcp-cli consolidate
-memory-mcp-cli import-beads      # Import beads issues as memories
 ```
 
 ## Testing
