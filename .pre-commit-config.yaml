@@ -27,7 +27,7 @@ repos:
     hooks:
       - id: mypy
         additional_dependencies:
-          - pydantic==2.13.5
+          - pydantic==2.14.4
           - pydantic-settings==2.16.3
         args: [--ignore-missing-imports, --no-strict-optional]
         files: ^src/
