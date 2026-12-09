@@ -8,6 +8,17 @@ from fastapi import Request
 from fastapi.responses import PlainTextResponse
 
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
 
 
 async def check_request(request: Request, call_next):
@@ -44,5 +55,8 @@ async def check_request(request: Request, call_next):
             return PlainTextResponse("Untrusted mutation request", 403)
     response = await call_next(request)
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
     response.headers["Cache-Control"] = "no-store"
     return response

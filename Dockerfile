@@ -13,8 +13,9 @@ COPY src/ ./src/
 RUN uv sync --frozen --no-dev
 
 # Create non-root user and writable data/model cache directories
-RUN useradd --create-home --shell /bin/bash memory && \
+RUN useradd --create-home --shell /usr/sbin/nologin memory && \
     mkdir -p /home/memory/.memory-mcp /home/memory/.cache/huggingface && \
+    chmod 700 /home/memory/.memory-mcp && \
     chown -R memory:memory /home/memory/.memory-mcp /home/memory/.cache
 
 USER memory

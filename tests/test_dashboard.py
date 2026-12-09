@@ -400,3 +400,26 @@ class TestDashboardHardening:
             client.post("/api/memories/999999/promote", headers={"HX-Request": "true"}).status_code
             == 404
         )
+
+    def test_security_headers_and_no_inline_scripts(self, client, dashboard_storage):
+        mid, _ = dashboard_storage.store_memory("CSP test memory", MemoryType.PROJECT)
+
+        for path in ("/", "/memories", "/graph", f"/api/memories/{mid}/detail"):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            assert resp.headers["x-frame-options"] == "DENY"
+            assert resp.headers["x-content-type-options"] == "nosniff"
+            assert resp.headers["referrer-policy"] == "no-referrer"
+            assert resp.headers["cache-control"] == "no-store"
+            csp = resp.headers["content-security-policy"]
+            assert "default-src 'self'" in csp
+            assert "script-src 'self'" in csp
+            assert "frame-ancestors 'none'" in csp
+            # Ensure templates have no inline <script> blocks or inline onclick handlers
+            assert "<script>" not in resp.text
+            assert "onclick=" not in resp.text
+
+        for asset in ("/static/dashboard.js", "/static/overview.js", "/static/graph.js"):
+            asset_resp = client.get(asset)
+            assert asset_resp.status_code == 200
+            assert "javascript" in asset_resp.headers["content-type"]

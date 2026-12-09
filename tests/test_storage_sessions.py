@@ -512,6 +512,7 @@ def test_bootstrap_project_rejects_path_traversal_and_defaults_no_promote(tmp_pa
     stor = Storage(settings)
     state = server.app.Runtime(stor)
     monkeypatch.setattr(server.app, "runtime", lambda: state)
+    monkeypatch.chdir(project_dir)
 
     try:
         rejected = seeding.bootstrap_project(
@@ -525,5 +526,78 @@ def test_bootstrap_project_rejects_path_traversal_and_defaults_no_promote(tmp_pa
         assert ok.success is True
         assert ok.memories_created >= 1
         assert ok.hot_cache_promoted == 0
+    finally:
+        stor.close()
+
+
+def test_bootstrap_project_confines_root_path(tmp_path, monkeypatch):
+    from memory_mcp import server
+    from memory_mcp.server.tools import seeding
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "README.md").write_text("# Outside\n\nOutside secret documentation.\n")
+    symlink_in_workspace = workspace / "link_out"
+    symlink_in_workspace.symlink_to(outside)
+
+    fake_home = tmp_path / "home"
+    ssh_dir = fake_home / ".ssh"
+    ssh_dir.mkdir(parents=True)
+    (ssh_dir / "README.md").write_text("# SSH\n\nSensitive ssh directory contents.\n")
+
+    settings = Settings(db_path=tmp_path / "confine.db")
+    stor = Storage(settings)
+    state = server.app.Runtime(stor)
+    monkeypatch.setattr(server.app, "runtime", lambda: state)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+
+    try:
+        # Reject path outside cwd
+        res_outside = seeding.bootstrap_project(root_path=str(outside))
+        assert res_outside.success is False
+        assert any("not allowed" in e.lower() for e in res_outside.errors)
+
+        # Reject symlink inside cwd escaping outside cwd
+        res_symlink = seeding.bootstrap_project(root_path=str(symlink_in_workspace))
+        assert res_symlink.success is False
+        assert any("not allowed" in e.lower() for e in res_symlink.errors)
+
+        # Reject sensitive credential directory even when cwd is home
+        monkeypatch.chdir(fake_home)
+        res_ssh = seeding.bootstrap_project(root_path=str(ssh_dir))
+        assert res_ssh.success is False
+        assert any("not allowed" in e.lower() for e in res_ssh.errors)
+
+        # Reject /etc unconditionally
+        res_etc = seeding.bootstrap_project(root_path="/etc")
+        assert res_etc.success is False
+        assert any("not allowed" in e.lower() for e in res_etc.errors)
+    finally:
+        stor.close()
+
+
+def test_bootstrap_project_allows_configured_allowed_roots(tmp_path, monkeypatch):
+    from memory_mcp import server
+    from memory_mcp.server.tools import seeding
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    extra_root = tmp_path / "extra"
+    extra_root.mkdir()
+    (extra_root / "README.md").write_text("# Extra\n\nAllowed external project docs.\n")
+
+    settings = Settings(db_path=tmp_path / "allow.db", allowed_roots=[str(extra_root)])
+    stor = Storage(settings)
+    state = server.app.Runtime(stor)
+    monkeypatch.setattr(server.app, "runtime", lambda: state)
+    monkeypatch.chdir(workspace)
+
+    try:
+        res = seeding.bootstrap_project(root_path=str(extra_root))
+        assert res.success is True
+        assert res.memories_created >= 1
     finally:
         stor.close()

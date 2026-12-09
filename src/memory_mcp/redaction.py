@@ -25,6 +25,12 @@ SENSITIVE_PATTERNS = (
     r"aws_secret",
     r"gcp_key",
     r"azure_key",
+    r"AIza[0-9A-Za-z_-]{35}",  # GCP API key
+    # Provider tokens & private keys
+    r"sk-ant-[A-Za-z0-9_-]{20,}",  # Anthropic API key
+    r"github_pat_[A-Za-z0-9_]{20,}",  # GitHub fine-grained PAT
+    r"xox[baprs]-[A-Za-z0-9-]{10,}",  # Slack token
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",  # PEM / PGP private key
     # Bearer tokens
     r"bearer\s+[a-zA-Z0-9\-_\.]+",
     # Base64-encoded secrets (long random strings)
@@ -46,23 +52,41 @@ def may_contain_secrets(text: str) -> bool:
 # Redaction patterns: (compiled_regex, replacement)
 # Compiled at import time so concurrent writers share an immutable tuple.
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
-    (re.compile(pattern, re.IGNORECASE), replacement)
-    for pattern, replacement in (
-        # API keys with specific formats
-        (r"sk-[A-Za-z0-9]{48,}", "[OPENAI_KEY_REDACTED]"),
-        (r"ghp_[A-Za-z0-9]{36,}", "[GITHUB_PAT_REDACTED]"),
-        (r"gho_[A-Za-z0-9]{36,}", "[GITHUB_OAUTH_REDACTED]"),
-        (r"AKIA[0-9A-Z]{16}", "[AWS_KEY_REDACTED]"),
+    (re.compile(pattern, flags), replacement)
+    for pattern, flags, replacement in (
+        # PEM / OpenSSH / PGP private key blocks (full block first, then unterminated header)
+        (
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+            r"[\s\S]*?"
+            r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
+            re.IGNORECASE,
+            "[PRIVATE_KEY_REDACTED]",
+        ),
+        (
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
+            re.IGNORECASE,
+            "[PRIVATE_KEY_REDACTED]",
+        ),
+        # API keys and tokens with specific formats
+        (r"sk-ant-[A-Za-z0-9_-]{20,}", re.IGNORECASE, "[ANTHROPIC_KEY_REDACTED]"),
+        (r"sk-[A-Za-z0-9]{48,}", re.IGNORECASE, "[OPENAI_KEY_REDACTED]"),
+        (r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE, "[GITHUB_PAT_REDACTED]"),
+        (r"ghp_[A-Za-z0-9]{36,}", re.IGNORECASE, "[GITHUB_PAT_REDACTED]"),
+        (r"gho_[A-Za-z0-9]{36,}", re.IGNORECASE, "[GITHUB_OAUTH_REDACTED]"),
+        (r"\bxox[baprs]-[A-Za-z0-9-]{10,}", 0, "[SLACK_TOKEN_REDACTED]"),
+        (r"\bAIza[0-9A-Za-z_-]{35}\b", 0, "[GCP_API_KEY_REDACTED]"),
+        (r"AKIA[0-9A-Z]{16}", re.IGNORECASE, "[AWS_KEY_REDACTED]"),
         # Key-value pairs with secrets (captures the key, redacts value)
         (
             r"((?:password|passwd|secret|token|api[_-]?key|auth[_-]?token|private[_-]?key)"
             r"\s*[:=]\s*)['\"]?[A-Za-z0-9_\-./+]{8,}['\"]?",
+            re.IGNORECASE,
             r"\1[REDACTED]",
         ),
         # Connection strings with credentials (authority segment only: no spaces or slashes)
-        (r"(://[^:/\s]+:)[^@\s/]+(@)", r"\1[REDACTED]\2"),
+        (r"(://[^:/\s]+:)[^@\s/]+(@)", re.IGNORECASE, r"\1[REDACTED]\2"),
         # Bearer tokens
-        (r"(bearer\s+)[A-Za-z0-9\-_.]{20,}", r"\1[REDACTED]"),
+        (r"(bearer\s+)[A-Za-z0-9\-_.]{20,}", re.IGNORECASE, r"\1[REDACTED]"),
     )
 )
 

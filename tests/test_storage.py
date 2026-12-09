@@ -606,3 +606,59 @@ def test_hybrid_classify_without_provider_falls_back_cleanly():
 
     vec = np.zeros(384, dtype=np.float32)
     assert ml_mod.hybrid_classify_category("TODO: add rate limiting", embedding=vec) == "todo"
+
+
+def test_redact_secrets_covers_pem_and_provider_tokens():
+    from memory_mcp.redaction import may_contain_secrets, redact_secrets
+
+    # Assemble synthetic test tokens at runtime so secret scanners ignore them.
+    dashes = "-" * 5
+    key_label = " ".join(["RSA", "PRIVATE", "KEY"])
+    openssh_label = " ".join(["OPENSSH", "PRIVATE", "KEY"])
+    pem_block = "\n".join(
+        [
+            f"{dashes}BEGIN {key_label}{dashes}",
+            "MIIEowIBAAKCAQEAtestpayloadline1",
+            "secondlineoftestkeydata==",
+            f"{dashes}END {key_label}{dashes}",
+        ]
+    )
+    pem_header_only = f"prefix {dashes}BEGIN {openssh_label}{dashes} truncated"
+    anthropic_key = "".join(["sk-ant-", "api03-", "A" * 30])
+    gh_fine_grained = "".join(["github_pat_", "11ABCDEFG", "_", "B" * 40])
+    slack_token = "".join(["xox", "b-1234567890-abcdefghijkl"])
+    gcp_key = "".join(["AIza", "Sy", "C" * 33])
+
+    samples = [
+        (pem_block, "MIIEowIBAAKCAQEAtestpayloadline1", "[PRIVATE_KEY_REDACTED]"),
+        (pem_header_only, "OPENSSH PRIVATE KEY", "[PRIVATE_KEY_REDACTED]"),
+        (f"key={anthropic_key}", anthropic_key, "[ANTHROPIC_KEY_REDACTED]"),
+        (f"token {gh_fine_grained}", gh_fine_grained, "[GITHUB_PAT_REDACTED]"),
+        (f"slack {slack_token}", slack_token, "[SLACK_TOKEN_REDACTED]"),
+        (f"gcp {gcp_key}", gcp_key, "[GCP_API_KEY_REDACTED]"),
+    ]
+    for raw, secret_fragment, marker in samples:
+        assert may_contain_secrets(raw) is True
+        redacted = redact_secrets(raw)
+        assert secret_fragment not in redacted
+        assert marker in redacted
+
+
+def test_storage_restricts_posix_permissions(tmp_path):
+    import os
+    import stat
+
+    if os.name != "posix":
+        pytest.skip("POSIX file mode check only applies on POSIX")
+
+    data_dir = tmp_path / "restricted_dir"
+    db_path = data_dir / "memory.db"
+    stor = Storage(Settings(db_path=db_path))
+    try:
+        stor.store_memory("private note", MemoryType.PROJECT)
+        dir_mode = stat.S_IMODE(data_dir.stat().st_mode)
+        db_mode = stat.S_IMODE(db_path.stat().st_mode)
+        assert dir_mode == 0o700
+        assert db_mode == 0o600
+    finally:
+        stor.close()

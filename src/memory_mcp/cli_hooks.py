@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -14,6 +15,13 @@ from memory_mcp.project import get_current_project_id
 from memory_mcp.storage import MemoryType, Storage
 
 log = get_logger("cli")
+
+_SESSION_ID_RE = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+
+
+def _is_valid_session_id(session_id: object) -> bool:
+    """Return True when session_id is a safe identifier without path separators."""
+    return isinstance(session_id, str) and bool(_SESSION_ID_RE.fullmatch(session_id))
 
 
 def _session_id_from_stdin() -> str | None:
@@ -64,15 +72,12 @@ def _print_hot_cache(force: bool, bind_session: bool) -> None:
 
     storage = Storage(settings)
     try:
-        if bind_session and session_id:
-            import re
-
-            if re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session_id):
-                storage.create_or_get_session(session_id, project_path=str(Path.cwd()))
-                click.echo(
-                    f"Pass session_id='{session_id}' to every memory MCP remember, "
-                    "recall or mark_memory_used call in this session."
-                )
+        if bind_session and session_id and _is_valid_session_id(session_id):
+            storage.create_or_get_session(session_id, project_path=str(Path.cwd()))
+            click.echo(
+                f"Pass session_id='{session_id}' to every memory MCP remember, "
+                "recall or mark_memory_used call in this session."
+            )
         project_id = get_current_project_id() if settings.project_awareness_enabled else None
         memories = storage.get_hot_cache(scope=storage.cache_scope(project_id, automatic=True))
         if not memories:
@@ -190,28 +195,34 @@ def log_response(ctx: click.Context) -> None:
 
     if not isinstance(data, dict):
         return
-    session_id = data.get("session_id") or data.get("sessionId")
+    raw_session_id = data.get("session_id") or data.get("sessionId")
+    session_id = raw_session_id if _is_valid_session_id(raw_session_id) else None
 
     # Find transcript path (multiple formats supported)
-    transcript_path = (
-        data.get("transcript_path")
-        or data.get("transcriptPath")
-        or data.get("transcript", {}).get("path")  # Nested format
+    transcript_obj = data.get("transcript")
+    nested_transcript_path = (
+        transcript_obj.get("path") if isinstance(transcript_obj, dict) else None
     )
+    raw_transcript_path = (
+        data.get("transcript_path") or data.get("transcriptPath") or nested_transcript_path
+    )
+    transcript_path = raw_transcript_path if isinstance(raw_transcript_path, str) else None
 
     if not transcript_path or not Path(transcript_path).exists():
-        # Try to derive from session_id
-        project_path = (
+        # Try to derive from validated session_id
+        raw_project_path = (
             data.get("project_path")
             or data.get("projectPath")
             or data.get("cwd")
             or data.get("workspace_path")
         )
+        project_path = raw_project_path if isinstance(raw_project_path, str) else None
 
         if session_id and project_path:
             project_slug = project_path.replace("/", "-")
-            candidate = Path.home() / ".claude" / "projects" / project_slug / f"{session_id}.jsonl"
-            if candidate.exists():
+            projects_root = (Path.home() / ".claude" / "projects").resolve()
+            candidate = (projects_root / project_slug / f"{session_id}.jsonl").resolve()
+            if candidate.is_relative_to(projects_root) and candidate.exists():
                 transcript_path = str(candidate)
 
     if not transcript_path or not Path(transcript_path).exists():
@@ -275,9 +286,17 @@ def pre_compact(ctx: click.Context) -> None:
             click.echo(json.dumps({"success": True, "action": "skipped", "reason": "invalid_json"}))
         return
 
+    if not isinstance(data, dict):
+        if use_json:
+            click.echo(json.dumps({"success": True, "action": "skipped", "reason": "invalid_json"}))
+        return
+
     # Extract session_id from various possible field names
+    session_obj = data.get("session")
     session_id = (
-        data.get("session_id") or data.get("sessionId") or data.get("session", {}).get("id")
+        data.get("session_id")
+        or data.get("sessionId")
+        or (session_obj.get("id") if isinstance(session_obj, dict) else None)
     )
 
     if not session_id:

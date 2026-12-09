@@ -29,6 +29,7 @@ def test_bootstrap_root_controls_owner_and_file_access(tmp_path, temp_settings, 
     assert result.exit_code == 0, result.output
     assert len(json.loads(result.stdout)["errors"]) == 1
 
+    temp_settings.allowed_roots = [str(root)]
     storage = Storage(temp_settings)
 
     async def exercise():

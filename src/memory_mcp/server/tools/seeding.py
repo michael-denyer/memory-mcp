@@ -1,5 +1,6 @@
 """Seeding tools: bootstrap_project."""
 
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -9,6 +10,35 @@ from memory_mcp.helpers import parse_memory_type
 from memory_mcp.responses import BootstrapResponse
 from memory_mcp.server.app import get_storage
 from memory_mcp.storage import MemoryType
+
+
+def _sensitive_roots() -> tuple[Path, ...]:
+    """System and credential directories that bootstrap_project must never ingest."""
+    home = Path.home().resolve()
+    candidates = [
+        home / ".ssh",
+        home / ".aws",
+        home / ".gnupg",
+        home / ".kube",
+        home / ".docker",
+        home / ".config" / "gcloud",
+        Path("/etc"),
+        Path("/private/etc"),
+        Path("/proc"),
+        Path("/sys"),
+    ]
+    return tuple(p.resolve() for p in candidates)
+
+
+def _is_root_allowed(root: Path, allowed_roots: list[str]) -> bool:
+    """Check that resolved root is within cwd or an explicit allowlist and not sensitive."""
+    for sensitive in _sensitive_roots():
+        if root.is_relative_to(sensitive):
+            return False
+
+    bases = [Path.cwd().resolve()]
+    bases.extend(Path(entry).expanduser().resolve() for entry in allowed_roots if entry)
+    return any(root.is_relative_to(base) for base in bases)
 
 
 def _empty_bootstrap_response(
@@ -68,9 +98,15 @@ def bootstrap_project(
     - All content already exists: Returns memories_skipped count
     """
     storage = get_storage()
-    from pathlib import Path
 
     root = Path(root_path).expanduser().resolve()
+
+    if not _is_root_allowed(root, storage.settings.allowed_roots):
+        return _empty_bootstrap_response(
+            "Root path is outside allowed directories.",
+            errors=[f"Root path not allowed: {root_path}"],
+            success=False,
+        )
 
     if not root.exists():
         return _empty_bootstrap_response(

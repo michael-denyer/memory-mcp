@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -65,12 +66,26 @@ class Database:
     def db_path(self) -> Path:
         return self.settings.db_path
 
+    def _restrict_db_permissions(self) -> None:
+        """Restrict SQLite database and WAL/SHM sidecars to owner read/write on POSIX."""
+        if os.name != "posix" or str(self.db_path) == ":memory:":
+            return
+        for candidate in (
+            self.db_path,
+            Path(f"{self.db_path}-wal"),
+            Path(f"{self.db_path}-shm"),
+        ):
+            if candidate.exists():
+                with suppress(OSError):
+                    os.chmod(candidate, 0o600)
+
     def _open(self, *, repair: bool = False) -> sqlite3.Connection:
         import sqlite_vec
 
         ensure_data_dir(self.settings)
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
         try:
+            self._restrict_db_permissions()
             conn.row_factory = sqlite3.Row
             check_schema_version(conn)
             conn.execute("PRAGMA journal_mode=WAL")
@@ -79,6 +94,7 @@ class Database:
             sqlite_vec.load(conn)
             conn.enable_load_extension(False)
             self._init_schema(conn, repair=repair)
+            self._restrict_db_permissions()
             return conn
         except BaseException:
             conn.close()
