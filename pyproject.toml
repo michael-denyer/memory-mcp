@@ -1,6 +1,6 @@
 [project]
 name = "hot-memory-mcp"
-version = "0.11.0"
+version = "0.11.1"
 description = "Engram-inspired memory MCP server with a hook-injected hot cache and semantic recall"
 readme = "README.md"
 license = "MIT"

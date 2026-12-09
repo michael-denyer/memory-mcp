@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-09
+
+### Security
+
+- Confine `bootstrap_project` `root_path` to the active workspace or explicit `MEMORY_MCP_ALLOWED_ROOTS`, and block sensitive credential/system roots (including descendants and case aliases) at the confined file-read boundary.
+- Expand secret redaction to cover full and unterminated PEM/OpenSSH/PGP private key blocks, Anthropic (`sk-ant-`), GitHub fine-grained PAT (`github_pat_`), Slack (`xox*`), and GCP (`AIza*`) tokens, redacting full documents before bootstrap chunking.
+- Pin default Hugging Face embedding model revision with `trust_remote_code=False`, persist/validate model revision in SQLite metadata, and wrap `memory://hot-cache` and hook injections in untrusted-data boundaries.
+- Enforce strict dashboard CSP (`script-src 'self'`) with externalized JS, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, validate `session_id` in `log-response`, and harden POSIX DB permissions and CI/release pipelines.
+
 ## [0.11.0] - 2026-12-06
 
 ### Removed
