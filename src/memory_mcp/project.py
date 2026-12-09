@@ -131,7 +131,7 @@ def get_git_remote_url(path: str | None = None) -> str | None:
     if remotes:
         first_remote = remotes.split("\n")[0].strip()
         if first_remote:
-            return _run_git_command(["remote", "get-url", first_remote], cwd=cwd)
+            return _run_git_command(["remote", "get-url", "--", first_remote], cwd=cwd)
 
     return None
 

@@ -171,6 +171,28 @@ class TestProjectDetection:
                 project_id = get_current_project_id()
                 assert project_id == "github/owner/repo"
 
+    def test_get_git_remote_url_uses_end_of_options_for_fallback_remote(self):
+        """Fallback remote lookup passes '--' before remote name to prevent option injection."""
+        from memory_mcp.project import get_git_remote_url
+
+        calls: list[list[str]] = []
+
+        def fake_run(args, cwd=None):
+            calls.append(args)
+            if args == ["remote", "get-url", "origin"]:
+                return None
+            if args == ["remote"]:
+                return "--evil-flag\nupstream"
+            if args == ["remote", "get-url", "--", "--evil-flag"]:
+                return "https://github.com/owner/repo.git"
+            return None
+
+        with patch("memory_mcp.project._run_git_command", side_effect=fake_run):
+            url = get_git_remote_url("/tmp")
+
+        assert url == "https://github.com/owner/repo.git"
+        assert ["remote", "get-url", "--", "--evil-flag"] in calls
+
 
 class TestProjectAwareStorage:
     """Tests for project-aware storage operations."""

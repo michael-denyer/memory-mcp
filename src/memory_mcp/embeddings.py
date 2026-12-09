@@ -14,7 +14,11 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from memory_mcp.config import Settings, get_settings
+from memory_mcp.config import (
+    Settings,
+    effective_embedding_revision,
+    get_settings,
+)
 from memory_mcp.logging import get_logger
 from memory_mcp.models import content_hash
 
@@ -164,10 +168,17 @@ class SentenceTransformerProvider(BaseEmbeddingProvider):
     Default model: all-MiniLM-L6-v2 (384 dimensions, ~90MB).
     """
 
-    def __init__(self, model_name: str, expected_dim: int, device: str | None = None):
+    def __init__(
+        self,
+        model_name: str,
+        expected_dim: int,
+        device: str | None = None,
+        revision: str | None = None,
+    ):
         self._model_name = model_name
         self._expected_dim = expected_dim
         self._device = device
+        self._revision = revision
         self._model = None
         self._lock = threading.Lock()
 
@@ -187,8 +198,12 @@ class SentenceTransformerProvider(BaseEmbeddingProvider):
                     from sentence_transformers import SentenceTransformer
 
                     log.info("Loading embedding model: {}", self._model_name)
-                    device_kwargs = {} if self._device is None else {"device": self._device}
-                    model = SentenceTransformer(self._model_name, **device_kwargs)
+                    kwargs: dict[str, object] = {"trust_remote_code": False}
+                    if self._device is not None:
+                        kwargs["device"] = self._device
+                    if self._revision is not None:
+                        kwargs["revision"] = self._revision
+                    model = SentenceTransformer(self._model_name, **kwargs)
                     actual_dim = model.get_embedding_dimension()
                     if actual_dim != self._expected_dim:
                         raise ValueError(
@@ -293,10 +308,14 @@ def create_provider(settings: Settings | None = None) -> EmbeddingProvider:
     """
     settings = settings or get_settings()
     model_name = settings.embedding_model
+    revision = effective_embedding_revision(settings)
 
     log.info("Using sentence-transformers backend (model: {})", model_name)
     return SentenceTransformerProvider(
-        model_name, settings.embedding_dim, device=settings.embedding_device
+        model_name,
+        settings.embedding_dim,
+        device=settings.embedding_device,
+        revision=revision,
     )
 
 

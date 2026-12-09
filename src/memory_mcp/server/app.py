@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from fastmcp.server.dependencies import get_context
 
 from memory_mcp.config import find_bootstrap_files
+from memory_mcp.formatting import wrap_memory_data
 from memory_mcp.helpers import (
     build_ranking_factors as _build_ranking_factors,
 )
@@ -168,19 +169,20 @@ def _format_memory_list(memories: list[Memory], header: str, include_ids: bool =
         include_ids: If True, include memory IDs for feedback tracking
 
     Returns:
-        Formatted string with header and memory items
+        Formatted string with header and untrusted memory items wrapped in boundary tags
     """
     settings = get_storage().settings
     max_chars = settings.hot_cache_display_max_chars
-    lines = [header]
+    body_lines = []
 
     for m in memories:
         content = m.content[:max_chars] + "..." if len(m.content) > max_chars else m.content
         tags_str = f" [{', '.join(m.tags[:3])}]" if m.tags else ""
         id_prefix = f"[id:{m.id}] " if include_ids else ""
-        lines.append(f"- {id_prefix}{content}{tags_str}")
+        body_lines.append(f"- {id_prefix}{content}{tags_str}")
 
-    return "\n".join(lines)
+    body = "\n".join(body_lines)
+    return f"{header}\n{wrap_memory_data(body)}"
 
 
 def _format_clustered_memory_list(
@@ -201,29 +203,30 @@ def _format_clustered_memory_list(
         include_ids: If True, include memory IDs for feedback tracking
 
     Returns:
-        Formatted string with headers for each cluster
+        Formatted string with headers for each cluster wrapped in untrusted boundary tags
     """
     settings = get_storage().settings
     max_chars = settings.hot_cache_display_max_chars
-    lines = [header]
+    body_lines: list[str] = []
 
     for cluster in clusters:
-        lines.append(f"\n## {cluster.label} ({cluster.size} items)")
+        body_lines.append(f"\n## {cluster.label} ({cluster.size} items)")
         for m in cluster.members:
             content = m.content[:max_chars] + "..." if len(m.content) > max_chars else m.content
             tags_str = f" [{', '.join(m.tags[:3])}]" if m.tags else ""
             id_prefix = f"[id:{m.id}] " if include_ids else ""
-            lines.append(f"  - {id_prefix}{content}{tags_str}")
+            body_lines.append(f"  - {id_prefix}{content}{tags_str}")
 
     if unclustered:
-        lines.append("\n## Other")
+        body_lines.append("\n## Other")
         for m in unclustered:
             content = m.content[:max_chars] + "..." if len(m.content) > max_chars else m.content
             tags_str = f" [{', '.join(m.tags[:3])}]" if m.tags else ""
             id_prefix = f"[id:{m.id}] " if include_ids else ""
-            lines.append(f"  - {id_prefix}{content}{tags_str}")
+            body_lines.append(f"  - {id_prefix}{content}{tags_str}")
 
-    return "\n".join(lines)
+    body = "\n".join(body_lines).lstrip("\n")
+    return f"{header}\n{wrap_memory_data(body)}"
 
 
 # ========== MCP Resources ==========

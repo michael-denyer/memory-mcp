@@ -164,6 +164,88 @@ class TestLogResponseCommand:
         assert [row["memory_id"] for row in used_rows] == [memory_id]
         assert memory_id in recalled
 
+    def test_log_response_rejects_traversal_session_id(self, temp_db, tmp_path, monkeypatch):
+        """A traversal session_id must never read a JSONL file outside ~/.claude/projects."""
+        fake_home = tmp_path / "home"
+        projects_dir = fake_home / ".claude" / "projects" / "-proj"
+        projects_dir.mkdir(parents=True)
+        escaped = fake_home / ".claude" / "escaped.jsonl"
+        escaped.write_text(
+            json.dumps(
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "ran make deploy-staging"}],
+                    }
+                }
+            )
+        )
+
+        storage = Storage(Settings(db_path=temp_db))
+        memory_id, _ = storage.store_memory(
+            "use `make deploy-staging` for releases", MemoryType.PATTERN
+        )
+        storage.log_injection(memory_id, resource="hook", session_id="../../escaped")
+        storage.close()
+
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+        hook_input = json.dumps({"session_id": "../../escaped", "project_path": "/proj"})
+        with (
+            patch("sys.stdin.read", return_value=hook_input),
+            patch("sys.argv", ["memory-mcp-cli", "log-response"]),
+        ):
+            assert main() == 0
+
+        storage = Storage(Settings(db_path=temp_db))
+        try:
+            with storage._connection() as conn:
+                used = conn.execute(
+                    "SELECT used_count FROM memories WHERE id = ?", (memory_id,)
+                ).fetchone()[0]
+        finally:
+            storage.close()
+        assert used == 0
+
+    @pytest.mark.parametrize("bad_transcript", ["not-a-dict", 123, ["a"], True])
+    def test_log_response_handles_non_dict_transcript(self, temp_db, bad_transcript):
+        """Non-dict transcript JSON must exit cleanly without AttributeError."""
+        hook_input = json.dumps({"transcript": bad_transcript, "session_id": "sess-1"})
+        with (
+            patch("sys.stdin.read", return_value=hook_input),
+            patch("sys.argv", ["memory-mcp-cli", "log-response"]),
+        ):
+            assert main() == 0
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"session_id": "sess-1", "project_path": "/proj\x00evil"},
+            {"session_id": "sess-1", "cwd": "/work\x00dir"},
+            {"session_id": "sess-1", "transcript_path": "/tmp/bad\x00.jsonl"},
+        ],
+    )
+    def test_log_response_skips_embedded_nul_paths(self, temp_db, payload):
+        """Embedded NUL bytes in transcript or project paths must not crash the Stop hook."""
+        hook_input = json.dumps(payload)
+        with (
+            patch("sys.stdin.read", return_value=hook_input),
+            patch("sys.argv", ["memory-mcp-cli", "log-response"]),
+        ):
+            assert main() == 0
+
+    def test_log_response_handles_resolve_oserror(self, temp_db, monkeypatch):
+        """OSError/ValueError during fallback transcript path resolution skips lookup cleanly."""
+        hook_input = json.dumps({"session_id": "sess-1", "project_path": "/proj"})
+        monkeypatch.setattr(
+            "pathlib.Path.resolve",
+            lambda self, strict=False: (_ for _ in ()).throw(OSError("resolution failed")),
+        )
+        with (
+            patch("sys.stdin.read", return_value=hook_input),
+            patch("sys.argv", ["memory-mcp-cli", "log-response"]),
+        ):
+            assert main() == 0
+
 
 class TestBootstrapCommand:
     """Tests for the bootstrap CLI command."""

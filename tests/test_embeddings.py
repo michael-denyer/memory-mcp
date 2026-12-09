@@ -270,6 +270,39 @@ class TestSentenceTransformerProvider:
 
         assert "device" not in mock_st.call_args.kwargs
 
+    def test_provider_pins_default_revision_and_disables_remote_code(self):
+        """Default model loads with pinned HF revision and trust_remote_code=False."""
+        from memory_mcp.config import DEFAULT_EMBEDDING_MODEL_REVISION
+
+        provider = create_provider(Settings())
+
+        with patch("sentence_transformers.SentenceTransformer") as mock_st:
+            mock_st.return_value.get_embedding_dimension.return_value = 384
+            mock_st.return_value.encode.return_value = np.zeros(384, dtype=np.float32)
+            provider.embed("test")
+
+        assert mock_st.call_args.kwargs["trust_remote_code"] is False
+        assert mock_st.call_args.kwargs["revision"] == DEFAULT_EMBEDDING_MODEL_REVISION
+
+    def test_provider_respects_custom_revision_and_custom_model(self):
+        """Explicit revision overrides default; custom model without revision omits it."""
+        custom_rev = "deadbeef" * 5
+        provider_rev = create_provider(Settings(embedding_model_revision=custom_rev))
+        with patch("sentence_transformers.SentenceTransformer") as mock_st:
+            mock_st.return_value.get_embedding_dimension.return_value = 384
+            mock_st.return_value.encode.return_value = np.zeros(384, dtype=np.float32)
+            provider_rev.embed("test")
+        assert mock_st.call_args.kwargs["revision"] == custom_rev
+        assert mock_st.call_args.kwargs["trust_remote_code"] is False
+
+        provider_custom = create_provider(Settings(embedding_model="org/custom-model"))
+        with patch("sentence_transformers.SentenceTransformer") as mock_st:
+            mock_st.return_value.get_embedding_dimension.return_value = 384
+            mock_st.return_value.encode.return_value = np.zeros(384, dtype=np.float32)
+            provider_custom.embed("test")
+        assert "revision" not in mock_st.call_args.kwargs
+        assert mock_st.call_args.kwargs["trust_remote_code"] is False
+
 
 class TestEmbeddingEngine:
     """Tests for the legacy EmbeddingEngine wrapper."""

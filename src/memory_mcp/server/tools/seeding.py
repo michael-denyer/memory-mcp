@@ -1,14 +1,26 @@
 """Seeding tools: bootstrap_project."""
 
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
 
 from memory_mcp.config import find_bootstrap_files
 from memory_mcp.helpers import parse_memory_type
+from memory_mcp.import_files import is_sensitive_path
 from memory_mcp.responses import BootstrapResponse
 from memory_mcp.server.app import get_storage
 from memory_mcp.storage import MemoryType
+
+
+def _is_root_allowed(root: Path, allowed_roots: list[str]) -> bool:
+    """Check that resolved root is within cwd or an explicit allowlist and not sensitive."""
+    if is_sensitive_path(root):
+        return False
+
+    bases = [Path.cwd().resolve()]
+    bases.extend(Path(entry).expanduser().resolve() for entry in allowed_roots if entry)
+    return any(root.is_relative_to(base) for base in bases)
 
 
 def _empty_bootstrap_response(
@@ -68,9 +80,15 @@ def bootstrap_project(
     - All content already exists: Returns memories_skipped count
     """
     storage = get_storage()
-    from pathlib import Path
 
     root = Path(root_path).expanduser().resolve()
+
+    if not _is_root_allowed(root, storage.settings.allowed_roots):
+        return _empty_bootstrap_response(
+            "Root path is outside allowed directories.",
+            errors=[f"Root path not allowed: {root_path}"],
+            success=False,
+        )
 
     if not root.exists():
         return _empty_bootstrap_response(
@@ -93,10 +111,13 @@ def bootstrap_project(
             if ".." in candidate.parts or not candidate.is_relative_to(root):
                 rejected.append(f"Path outside root_path rejected: {pattern}")
                 continue
+            if is_sensitive_path(candidate):
+                rejected.append(f"Sensitive path rejected: {pattern}")
+                continue
             file_paths.append(candidate)
         if rejected and not file_paths:
             return _empty_bootstrap_response(
-                "All provided file_patterns escaped root_path.",
+                "All provided file_patterns were rejected.",
                 errors=rejected,
                 success=False,
             )

@@ -8,6 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
+from memory_mcp.config import effective_embedding_revision
 from memory_mcp.logging import get_logger
 from memory_mcp.migrations import get_vector_schema
 from memory_mcp.models import AuditOperation, MemoryType, TrustReason
@@ -266,30 +267,41 @@ def get_embedding_model_info(db: Database) -> dict:
     """Get stored embedding model info for validation."""
     with db._connection() as conn:
         rows = conn.execute(
-            "SELECT key, value FROM metadata WHERE key IN ('embedding_model', 'embedding_dim')"
+            "SELECT key, value FROM metadata WHERE key IN "
+            "('embedding_model', 'embedding_dim', 'embedding_model_revision')"
         ).fetchall()
 
     info = {row["key"]: row["value"] for row in rows}
+    revision = info.get("embedding_model_revision")
     return {
         "model": info.get("embedding_model"),
         "dimension": int(info["embedding_dim"]) if "embedding_dim" in info else None,
+        "revision": revision.strip() or None if isinstance(revision, str) else None,
     }
 
 
-def set_embedding_model_info(db: Database, model: str, dimension: int) -> None:
+def set_embedding_model_info(
+    db: Database, model: str, dimension: int, revision: str | None = None
+) -> None:
     """Store embedding model info for future validation."""
     with db.transaction() as conn:
-        db._set_embedding_model_info(conn, model, dimension)
+        db._set_embedding_model_info(conn, model, dimension, revision)
 
 
 def _replace_index(db: Database, conn: sqlite3.Connection) -> dict:
     count = conn.execute("SELECT COUNT(*) FROM memory_vectors").fetchone()[0]
     dim = db.settings.embedding_dim
     model = db.settings.embedding_model
+    revision = effective_embedding_revision(db.settings)
     conn.execute("DROP TABLE memory_vectors")
     conn.execute(get_vector_schema(dim))
-    db._set_embedding_model_info(conn, model, dim)
-    return {"vectors_cleared": count, "new_dimension": dim, "new_model": model}
+    db._set_embedding_model_info(conn, model, dim, revision)
+    return {
+        "vectors_cleared": count,
+        "new_dimension": dim,
+        "new_model": model,
+        "new_revision": revision,
+    }
 
 
 def clear_vectors(db: Database) -> dict:

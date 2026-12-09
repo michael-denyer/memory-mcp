@@ -1,9 +1,15 @@
 """Configuration settings for memory MCP server."""
 
+import os
+import stat
+from contextlib import suppress
 from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
+
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_EMBEDDING_MODEL_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
 
 
 class Settings(BaseSettings):
@@ -11,6 +17,13 @@ class Settings(BaseSettings):
 
     dashboard_hosts: list[str] = Field(default_factory=list)
     dashboard_password: SecretStr | None = None
+    allowed_roots: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Additional directories allowed as root_path in bootstrap_project "
+            "(default: current working directory only)"
+        ),
+    )
 
     # Database
     db_path: Path = Field(
@@ -20,8 +33,15 @@ class Settings(BaseSettings):
 
     # Embeddings
     embedding_model: str = Field(
-        default="sentence-transformers/all-MiniLM-L6-v2",
+        default=DEFAULT_EMBEDDING_MODEL,
         description="Sentence transformer model for embeddings",
+    )
+    embedding_model_revision: str | None = Field(
+        default=None,
+        description=(
+            "Hugging Face commit SHA revision for embedding_model. "
+            "Defaults to a pinned commit when using the default model."
+        ),
     )
     embedding_dim: int = Field(gt=0, default=384, description="Embedding dimension")
     embedding_device: str | None = Field(
@@ -410,11 +430,40 @@ def find_bootstrap_files(root: Path) -> list[Path]:
     return [root / f for f in BOOTSTRAP_DEFAULT_FILES if (root / f).exists()]
 
 
+def effective_embedding_revision(settings: Settings) -> str | None:
+    """Return the effective Hugging Face revision for the configured embedding model."""
+    revision = settings.embedding_model_revision
+    if revision is None:
+        if settings.embedding_model == DEFAULT_EMBEDDING_MODEL:
+            return DEFAULT_EMBEDDING_MODEL_REVISION
+        return None
+    stripped = revision.strip()
+    return stripped or None
+
+
 def get_settings() -> Settings:
     """Get settings instance."""
     return Settings()
 
 
 def ensure_data_dir(settings: Settings) -> None:
-    """Ensure data directory exists."""
-    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    """Ensure the database directory exists, tightening mode only for new or dedicated dirs."""
+    if str(settings.db_path) == ":memory:":
+        return
+    data_dir = settings.db_path.parent
+    created = False
+    try:
+        data_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
+        created = True
+    except FileExistsError:
+        if not data_dir.is_dir():
+            raise
+    if os.name != "posix":
+        return
+    with suppress(OSError):
+        default_dir = (Path.home() / ".memory-mcp").resolve()
+        is_dedicated_default = data_dir.resolve() == default_dir
+        if created or is_dedicated_default:
+            st = data_dir.stat()
+            if st.st_uid == os.getuid() and not (st.st_mode & stat.S_ISVTX):
+                os.chmod(data_dir, 0o700)

@@ -91,3 +91,33 @@ def test_bump_leaves_unrelated_plugins_unchanged(files):
     files[key] = json.dumps(obj)
     RELEASE["bump"](files, old, "123.0.0")
     assert json.loads(files[key])["plugins"][0] == unrelated
+
+
+def test_ci_workflow_preserves_required_check_names_and_locked_sync():
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    # Required ruleset check names are `lint` and `test (3.12)`; job-level name overrides break them
+    assert "\n  lint:\n    runs-on:" in ci
+    assert "\n  test:\n    runs-on:" in ci
+    assert "uv sync --frozen" not in ci
+    assert "uv sync --locked --group dev" in ci
+    assert "uv sync --locked --only-group dev" in ci
+
+
+def test_publish_workflow_separates_build_and_attest_with_pinned_build_constraints():
+    publish = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    constraints = (ROOT / ".github/build-constraints.txt").read_text(encoding="utf-8")
+    build_block = publish.split("\n  build:\n", 1)[1].split("\n  attest:\n", 1)[0]
+    attest_block = publish.split("\n  attest:\n", 1)[1].split("\n  pypi:\n", 1)[0]
+
+    # build job must not hold OIDC or attestation permissions and must use hash-pinned build deps
+    assert "id-token:" not in build_block
+    assert "attestations:" not in build_block
+    expected_build = "uv build --build-constraints .github/build-constraints.txt --require-hashes"
+    assert expected_build in build_block
+    # attest job verifies checksums and attests without running uv build
+    assert "uv build" not in attest_block
+    assert "EXPECTED_MANIFEST_SHA256" in attest_block
+    assert "actions/attest-build-provenance@" in attest_block
+    # build constraints file pins hatchling with sha256 hashes
+    assert "hatchling==" in constraints
+    assert "--hash=sha256:" in constraints
