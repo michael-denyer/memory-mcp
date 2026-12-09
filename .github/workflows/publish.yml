@@ -5,8 +5,7 @@ on:
     types: [published]
   workflow_dispatch: # re-run a failed leg without re-cutting the release
 
-permissions:
-  contents: read
+permissions: {}
 
 # Queue rather than cancel: a cancelled publish can leave PyPI and the MCP
 # registry out of step.
@@ -17,7 +16,7 @@ concurrency:
 jobs:
   release-gate:
     name: Verify release tag and CI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -41,17 +40,25 @@ jobs:
           [[ $GITHUB_REF_NAME == "v$version" ]]
 
   build:
+    name: Build package
     needs: release-gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # Required for build provenance attestation
+      attestations: write # Required for actions/attest-build-provenance
+    outputs:
+      dist-manifest-sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.13"
           enable-cache: false
 
       - name: Check release manifests
@@ -59,6 +66,20 @@ jobs:
 
       - name: Build package
         run: uv build
+
+      - name: Record artifact checksums
+        id: hash
+        run: |
+          set -euo pipefail
+          manifest_sha=$(cd dist && sha256sum -- * | LC_ALL=C sort -k2 | tee "$RUNNER_TEMP/SHA256SUMS" | sha256sum | awk '{print $1}')
+          cat "$RUNNER_TEMP/SHA256SUMS"
+          echo "sha256=$manifest_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: dist/*
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-dist
@@ -69,7 +90,8 @@ jobs:
     name: Publish to PyPI
     environment: pypi
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       id-token: write # Required for trusted publishing
     steps:
@@ -77,19 +99,32 @@ jobs:
         with:
           name: python-dist
           path: dist/
+
+      - name: Verify artifact checksums
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.dist-manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          actual_sha=$(cd dist && sha256sum -- * | LC_ALL=C sort -k2 | sha256sum | awk '{print $1}')
+          if [[ "$actual_sha" != "$EXPECTED_MANIFEST_SHA256" ]]; then
+            echo "Artifact manifest SHA-256 mismatch: expected $EXPECTED_MANIFEST_SHA256, got $actual_sha" >&2
+            exit 1
+          fi
+
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   mcp-registry:
     name: Publish to MCP Registry
     needs: pypi
     environment: mcp-registry
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       id-token: write # OIDC auth to the registry — no secret needed
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -100,7 +135,7 @@ jobs:
           VERSION=$(jq -r '.version' server.json)
           echo "Waiting for hot-memory-mcp $VERSION on PyPI"
           for _ in $(seq 1 30); do
-            if curl -fsL "https://pypi.org/pypi/hot-memory-mcp/${VERSION}/json" > /dev/null; then
+            if curl --proto '=https' --tlsv1.2 -fsL "https://pypi.org/pypi/hot-memory-mcp/${VERSION}/json" > /dev/null; then
               echo "PyPI is serving ${VERSION}"
               exit 0
             fi

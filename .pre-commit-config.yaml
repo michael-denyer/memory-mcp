@@ -1,6 +1,6 @@
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b # v5.0.0
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
@@ -9,9 +9,10 @@ repos:
         args: ['--maxkb=500']
       - id: check-merge-conflict
       - id: debug-statements
+      - id: detect-private-key
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.5
+    rev: ef6cf06c079dd6b299dfc720b0f14400c9d168e1 # v0.17.5
     hooks:
       # Linter
       - id: ruff-check
@@ -22,12 +23,12 @@ repos:
         types_or: [python, pyi]
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.14.1
+    rev: bbc3dc1f890007061f18f17e2334f216ea9e5df7 # v1.14.1
     hooks:
       - id: mypy
         additional_dependencies:
-          - pydantic>=2.0
-          - pydantic-settings>=2.0
+          - pydantic==2.13.5
+          - pydantic-settings==2.16.3
         args: [--ignore-missing-imports, --no-strict-optional]
         files: ^src/
   - repo: https://github.com/gitleaks/gitleaks
