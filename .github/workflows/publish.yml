@@ -46,8 +46,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write # Required for build provenance attestation
-      attestations: write # Required for actions/attest-build-provenance
     outputs:
       dist-manifest-sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
@@ -65,7 +63,7 @@ jobs:
         run: python3 scripts/release.py --tag "$GITHUB_REF_NAME"
 
       - name: Build package
-        run: uv build
+        run: uv build --build-constraints .github/build-constraints.txt --require-hashes
 
       - name: Record artifact checksums
         id: hash
@@ -75,21 +73,46 @@ jobs:
           cat "$RUNNER_TEMP/SHA256SUMS"
           echo "sha256=$manifest_sha" >> "$GITHUB_OUTPUT"
 
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
-        with:
-          subject-path: dist/*
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-dist
           path: dist/
           if-no-files-found: error
 
+  attest:
+    name: Attest build provenance
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write # Required for build provenance attestation
+      attestations: write # Required for actions/attest-build-provenance
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Verify artifact checksums
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.dist-manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          actual_sha=$(cd dist && sha256sum -- * | LC_ALL=C sort -k2 | sha256sum | awk '{print $1}')
+          if [[ "$actual_sha" != "$EXPECTED_MANIFEST_SHA256" ]]; then
+            echo "Artifact manifest SHA-256 mismatch: expected $EXPECTED_MANIFEST_SHA256, got $actual_sha" >&2
+            exit 1
+          fi
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: dist/*
+
   pypi:
     name: Publish to PyPI
     environment: pypi
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

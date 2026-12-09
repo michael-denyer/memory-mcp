@@ -430,17 +430,40 @@ def find_bootstrap_files(root: Path) -> list[Path]:
     return [root / f for f in BOOTSTRAP_DEFAULT_FILES if (root / f).exists()]
 
 
+def effective_embedding_revision(settings: Settings) -> str | None:
+    """Return the effective Hugging Face revision for the configured embedding model."""
+    revision = settings.embedding_model_revision
+    if revision is None:
+        if settings.embedding_model == DEFAULT_EMBEDDING_MODEL:
+            return DEFAULT_EMBEDDING_MODEL_REVISION
+        return None
+    stripped = revision.strip()
+    return stripped or None
+
+
 def get_settings() -> Settings:
     """Get settings instance."""
     return Settings()
 
 
 def ensure_data_dir(settings: Settings) -> None:
-    """Ensure data directory exists with owner-only permissions on POSIX."""
+    """Ensure the database directory exists, tightening mode only for new or dedicated dirs."""
+    if str(settings.db_path) == ":memory:":
+        return
     data_dir = settings.db_path.parent
-    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if os.name == "posix":
-        with suppress(OSError):
+    created = False
+    try:
+        data_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
+        created = True
+    except FileExistsError:
+        if not data_dir.is_dir():
+            raise
+    if os.name != "posix":
+        return
+    with suppress(OSError):
+        default_dir = (Path.home() / ".memory-mcp").resolve()
+        is_dedicated_default = data_dir.resolve() == default_dir
+        if created or is_dedicated_default:
             st = data_dir.stat()
             if st.st_uid == os.getuid() and not (st.st_mode & stat.S_ISVTX):
                 os.chmod(data_dir, 0o700)

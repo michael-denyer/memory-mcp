@@ -57,3 +57,58 @@ def test_bootstrap_root_controls_owner_and_file_access(tmp_path, temp_settings, 
         assert "outside" not in memory.content
     assert storage.get_memory(3) is None
     storage.close()
+
+
+def test_read_document_blocks_sensitive_descendants_and_case_aliases(tmp_path, monkeypatch):
+    import pytest
+
+    from memory_mcp.import_files import is_sensitive_path, read_document
+
+    fake_home = tmp_path / "home"
+    ssh_dir = fake_home / ".ssh"
+    aws_dir = fake_home / ".aws"
+    gcloud_dir = fake_home / ".config" / "gcloud"
+    project_dir = fake_home / "project"
+    for d in (ssh_dir, aws_dir, gcloud_dir, project_dir):
+        d.mkdir(parents=True)
+
+    (ssh_dir / "config").write_text("Host prod\n  IdentityFile ~/.ssh/id_ed25519\n")
+    (aws_dir / "credentials").write_text("[default]\naws_access_key_id=example\n")
+    (gcloud_dir / "application_default_credentials.json").write_text('{"type": "authorized_user"}')
+    (project_dir / "README.md").write_text("Safe project documentation.\n")
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+
+    # Descendants of denied directories under an allowed parent root must be rejected
+    with pytest.raises(ValueError, match="sensitive directory"):
+        read_document(fake_home, fake_home / ".ssh" / "config")
+    with pytest.raises(ValueError, match="sensitive directory"):
+        read_document(fake_home, fake_home / ".aws" / "credentials")
+    with pytest.raises(ValueError, match="sensitive directory"):
+        read_document(
+            fake_home,
+            fake_home / ".config" / "gcloud" / "application_default_credentials.json",
+        )
+
+    # Root itself inside a sensitive directory (including nested subdirs) must be rejected
+    nested_ssh = ssh_dir / "nested"
+    nested_ssh.mkdir()
+    (nested_ssh / "note.txt").write_text("nested sensitive")
+    with pytest.raises(ValueError, match="sensitive directory"):
+        read_document(ssh_dir, ssh_dir / "config")
+    with pytest.raises(ValueError, match="sensitive directory"):
+        read_document(nested_ssh, nested_ssh / "note.txt")
+
+    # Case-aliased paths must always be flagged by is_sensitive_path (even on case-sensitive FS)
+    assert is_sensitive_path(fake_home / ".SSH" / "config") is True
+    assert is_sensitive_path(fake_home / ".Aws" / "credentials") is True
+    assert is_sensitive_path(fake_home / ".CONFIG" / "GCLOUD" / "creds.json") is True
+    assert is_sensitive_path(fake_home / "project" / "README.md") is False
+
+    # On case-insensitive volumes (macOS APFS), read_document rejects case aliases via fstat
+    if (fake_home / ".SSH").exists():
+        with pytest.raises(ValueError, match="sensitive directory"):
+            read_document(fake_home, fake_home / ".SSH" / "config")
+
+    # Non-sensitive siblings under the same allowed parent root remain readable
+    assert "Safe project documentation" in read_document(fake_home, project_dir / "README.md")

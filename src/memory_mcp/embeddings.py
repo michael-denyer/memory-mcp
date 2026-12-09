@@ -15,9 +15,8 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from memory_mcp.config import (
-    DEFAULT_EMBEDDING_MODEL,
-    DEFAULT_EMBEDDING_MODEL_REVISION,
     Settings,
+    effective_embedding_revision,
     get_settings,
 )
 from memory_mcp.logging import get_logger
@@ -309,11 +308,7 @@ def create_provider(settings: Settings | None = None) -> EmbeddingProvider:
     """
     settings = settings or get_settings()
     model_name = settings.embedding_model
-    revision = settings.embedding_model_revision
-    if revision is None and model_name == DEFAULT_EMBEDDING_MODEL:
-        revision = DEFAULT_EMBEDDING_MODEL_REVISION
-    elif isinstance(revision, str) and not revision.strip():
-        revision = None
+    revision = effective_embedding_revision(settings)
 
     log.info("Using sentence-transformers backend (model: {})", model_name)
     return SentenceTransformerProvider(

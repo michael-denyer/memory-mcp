@@ -216,6 +216,36 @@ class TestLogResponseCommand:
         ):
             assert main() == 0
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"session_id": "sess-1", "project_path": "/proj\x00evil"},
+            {"session_id": "sess-1", "cwd": "/work\x00dir"},
+            {"session_id": "sess-1", "transcript_path": "/tmp/bad\x00.jsonl"},
+        ],
+    )
+    def test_log_response_skips_embedded_nul_paths(self, temp_db, payload):
+        """Embedded NUL bytes in transcript or project paths must not crash the Stop hook."""
+        hook_input = json.dumps(payload)
+        with (
+            patch("sys.stdin.read", return_value=hook_input),
+            patch("sys.argv", ["memory-mcp-cli", "log-response"]),
+        ):
+            assert main() == 0
+
+    def test_log_response_handles_resolve_oserror(self, temp_db, monkeypatch):
+        """OSError/ValueError during fallback transcript path resolution skips lookup cleanly."""
+        hook_input = json.dumps({"session_id": "sess-1", "project_path": "/proj"})
+        monkeypatch.setattr(
+            "pathlib.Path.resolve",
+            lambda self, strict=False: (_ for _ in ()).throw(OSError("resolution failed")),
+        )
+        with (
+            patch("sys.stdin.read", return_value=hook_input),
+            patch("sys.argv", ["memory-mcp-cli", "log-response"]),
+        ):
+            assert main() == 0
+
 
 class TestBootstrapCommand:
     """Tests for the bootstrap CLI command."""

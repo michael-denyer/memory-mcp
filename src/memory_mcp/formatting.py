@@ -26,6 +26,11 @@ def _escape_memory_boundary(text: str) -> str:
     )
 
 
+def wrap_memory_data(body: str) -> str:
+    """Wrap untrusted memory text in explicit boundary tags with breakout escaping."""
+    return f"{_MEMORY_DATA_OPEN}\n{_escape_memory_boundary(body)}\n{_MEMORY_DATA_CLOSE}"
+
+
 def summarize_content(content: str, max_length: int = 150) -> str:
     """Create concise summary of memory content.
 

@@ -132,3 +132,61 @@ def test_index_switch_rollback_restores_sqlite_vec_table(temp_settings, monkeypa
         s.rebuild_vectors()
     assert s.recall("recover").memories[0].id == 1
     s.close()
+
+
+def test_embedding_model_revision_persisted_validated_and_rebuilt(temp_settings):
+    from memory_mcp.config import DEFAULT_EMBEDDING_MODEL_REVISION
+
+    # Fresh DB records the effective default revision
+    s = Storage(temp_settings)
+    s.store_memory("pinned revision memory", MemoryType.PROJECT)
+    info = s.get_embedding_model_info()
+    assert info["revision"] == DEFAULT_EMBEDDING_MODEL_REVISION
+    s.close()
+
+    # Reopening with a different configured revision must fail validation
+    other_rev = "deadbeef" * 5
+    mismatched = Storage(temp_settings.model_copy(update={"embedding_model_revision": other_rev}))
+    with pytest.raises(EmbeddingDimensionError, match="revision"):
+        mismatched.get_schema_version()
+    assert mismatched._conn is None
+
+    # Explicitly unpinning a pinned index must also require rebuild
+    unpinned = Storage(temp_settings.model_copy(update={"embedding_model_revision": ""}))
+    with pytest.raises(EmbeddingDimensionError, match="revision"):
+        unpinned.get_schema_version()
+
+    # Rebuilding vectors records the new revision and allows normal access
+    rebuild_result = mismatched.rebuild_vectors()
+    assert rebuild_result["new_revision"] == other_rev
+    assert mismatched.get_embedding_model_info()["revision"] == other_rev
+    assert mismatched.recall("pinned revision").memories[0].id == 1
+    mismatched.close()
+
+    # Old default revision is now rejected against the rebuilt index
+    old_rev_store = Storage(temp_settings)
+    with pytest.raises(EmbeddingDimensionError, match="revision"):
+        old_rev_store.get_schema_version()
+
+
+def test_legacy_index_without_stored_revision_opens_and_pins_on_rebuild(temp_settings):
+    from memory_mcp.config import DEFAULT_EMBEDDING_MODEL_REVISION
+
+    s = Storage(temp_settings)
+    s.store_memory("legacy vector entry", MemoryType.PROJECT)
+    # Simulate a pre-pinning database that has model/dim metadata but no revision key
+    with s.transaction() as conn:
+        conn.execute("DELETE FROM metadata WHERE key = 'embedding_model_revision'")
+    s.close()
+
+    # Opening a legacy index with unknown revision must succeed cleanly
+    reopened = Storage(temp_settings)
+    try:
+        assert reopened.get_embedding_model_info()["revision"] is None
+        assert reopened.recall("legacy vector").memories[0].id == 1
+
+        # Rebuilding pins the effective revision
+        reopened.rebuild_vectors()
+        assert reopened.get_embedding_model_info()["revision"] == DEFAULT_EMBEDDING_MODEL_REVISION
+    finally:
+        reopened.close()

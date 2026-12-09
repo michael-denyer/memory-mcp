@@ -644,21 +644,146 @@ def test_redact_secrets_covers_pem_and_provider_tokens():
         assert marker in redacted
 
 
-def test_storage_restricts_posix_permissions(tmp_path):
+def test_redact_secrets_unterminated_key_body_and_trailing_hyphen_gcp_key():
+    from memory_mcp.redaction import may_contain_secrets, redact_secrets
+
+    dashes = "-" * 5
+    openssh_label = " ".join(["OPENSSH", "PRIVATE", "KEY"])
+    pgp_label = " ".join(["PGP", "PRIVATE", "KEY", "BLOCK"])
+
+    unterminated_openssh = "\n".join(
+        [
+            f"{dashes}BEGIN {openssh_label}{dashes}",
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gt",
+            "ZWQyNTUxOQAAACBTestKeyPayloadLine2WithBase64Chars+/=",
+            "Keep this normal note immediately after the truncated key.",
+        ]
+    )
+    redacted_openssh = redact_secrets(unterminated_openssh)
+    assert "[PRIVATE_KEY_REDACTED]" in redacted_openssh
+    assert "b3BlbnNzaC1rZXktdjE" not in redacted_openssh
+    assert "TestKeyPayloadLine2" not in redacted_openssh
+    assert "Keep this normal note immediately after the truncated key." in redacted_openssh
+
+    unterminated_pgp = "\n".join(
+        [
+            f"{dashes}BEGIN {pgp_label}{dashes}",
+            "Version: GnuPG v2",
+            "",
+            "lQOYBGT1234567890+/=syntheticpgpbodyline1",
+            "abcdef0123456789+/==syntheticpgpbodyline2",
+            "=AbCd",
+            "",
+            "Safe trailing documentation paragraph.",
+        ]
+    )
+    redacted_pgp = redact_secrets(unterminated_pgp)
+    assert "[PRIVATE_KEY_REDACTED]" in redacted_pgp
+    assert "Version: GnuPG v2" not in redacted_pgp
+    assert "syntheticpgpbodyline1" not in redacted_pgp
+    assert "syntheticpgpbodyline2" not in redacted_pgp
+    assert "=AbCd" not in redacted_pgp
+    assert "Safe trailing documentation paragraph." in redacted_pgp
+
+    # Google API key ending with '-' must be redacted before whitespace, punctuation, and EOF
+    gcp_hyphen_key = "".join(["AIza", "Sy", "D" * 32, "-"])
+    assert len(gcp_hyphen_key) == 39
+    for sample in (
+        gcp_hyphen_key,
+        f"key {gcp_hyphen_key} next",
+        f"({gcp_hyphen_key})\n",
+    ):
+        assert may_contain_secrets(sample) is True
+        redacted = redact_secrets(sample)
+        assert gcp_hyphen_key not in redacted
+        assert "[GCP_API_KEY_REDACTED]" in redacted
+
+    # Longer identifier containing AIza + 36 chars should not be partially redacted
+    longer_token = f"{gcp_hyphen_key}Z"
+    assert redact_secrets(longer_token) == longer_token
+
+
+def test_bootstrap_redacts_full_pgp_block_before_chunking(tmp_path):
+    dashes = "-" * 5
+    pgp_label = " ".join(["PGP", "PRIVATE", "KEY", "BLOCK"])
+    doc = tmp_path / "notes.md"
+    doc.write_text(
+        "\n".join(
+            [
+                "# Deployment Notes",
+                "",
+                "Use staging first before production rollouts.",
+                "",
+                f"{dashes}BEGIN {pgp_label}{dashes}",
+                "Version: GnuPG v2",
+                "",
+                "lQOYBGT1234567890+/=pgpsecretchunkbody1",
+                "abcdef0123456789+/==pgpsecretchunkbody2",
+                "=AbCd",
+                f"{dashes}END {pgp_label}{dashes}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    stor = Storage(Settings(db_path=tmp_path / "pgp.db"))
+    try:
+        result = stor.bootstrap_from_files(file_paths=[doc], root=tmp_path, promote_to_hot=False)
+        assert result["files_processed"] == 1
+        with stor._connection() as conn:
+            rows = [r[0] for r in conn.execute("SELECT content FROM memories").fetchall()]
+        combined = "\n".join(rows)
+        assert "pgpsecretchunkbody1" not in combined
+        assert "pgpsecretchunkbody2" not in combined
+        assert "Version: GnuPG v2" not in combined
+        assert "staging first" in combined
+    finally:
+        stor.close()
+
+
+def test_storage_restricts_posix_permissions(tmp_path, monkeypatch):
     import os
     import stat
+    from pathlib import Path
 
     if os.name != "posix":
         pytest.skip("POSIX file mode check only applies on POSIX")
 
+    # 1. Newly created directory gets 0o700 and DB file gets 0o600
     data_dir = tmp_path / "restricted_dir"
     db_path = data_dir / "memory.db"
     stor = Storage(Settings(db_path=db_path))
     try:
         stor.store_memory("private note", MemoryType.PROJECT)
-        dir_mode = stat.S_IMODE(data_dir.stat().st_mode)
-        db_mode = stat.S_IMODE(db_path.stat().st_mode)
-        assert dir_mode == 0o700
-        assert db_mode == 0o600
+        assert stat.S_IMODE(data_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
     finally:
         stor.close()
+
+    # 2. Existing working directory with relative db_path='memory.db' must NOT be chmodded to 0o700
+    work_dir = tmp_path / "shared_workspace"
+    work_dir.mkdir(mode=0o755)
+    os.chmod(work_dir, 0o755)
+    monkeypatch.chdir(work_dir)
+    rel_stor = Storage(Settings(db_path=Path("memory.db")))
+    try:
+        rel_stor.store_memory("workspace note", MemoryType.PROJECT)
+        assert stat.S_IMODE(work_dir.stat().st_mode) == 0o755
+        assert stat.S_IMODE((work_dir / "memory.db").stat().st_mode) == 0o600
+    finally:
+        rel_stor.close()
+
+    # 3. Dedicated default ~/.memory-mcp directory IS tightened to 0o700 even if pre-existing
+    fake_home = tmp_path / "fake_home"
+    default_dir = fake_home / ".memory-mcp"
+    default_dir.mkdir(parents=True)
+    os.chmod(default_dir, 0o755)
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+    def_stor = Storage(Settings(db_path=default_dir / "memory.db"))
+    try:
+        def_stor.store_memory("default dir note", MemoryType.PROJECT)
+        assert stat.S_IMODE(default_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE((default_dir / "memory.db").stat().st_mode) == 0o600
+    finally:
+        def_stor.close()

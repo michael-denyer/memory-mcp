@@ -167,6 +167,42 @@ def _last_reply(path: Path) -> str | None:
     return None
 
 
+def _resolve_transcript_path(
+    raw_transcript_path: object,
+    session_id: str | None,
+    raw_project_path: object,
+) -> Path | None:
+    """Resolve a transcript file from hook input, returning None on invalid or missing paths."""
+    if (
+        isinstance(raw_transcript_path, str)
+        and raw_transcript_path
+        and "\x00" not in raw_transcript_path
+    ):
+        try:
+            direct = Path(raw_transcript_path)
+            if direct.exists():
+                return direct
+        except (ValueError, OSError):
+            pass
+
+    if (
+        session_id
+        and isinstance(raw_project_path, str)
+        and raw_project_path
+        and "\x00" not in raw_project_path
+    ):
+        project_slug = raw_project_path.replace("/", "-")
+        try:
+            projects_root = (Path.home() / ".claude" / "projects").resolve()
+            candidate = (projects_root / project_slug / f"{session_id}.jsonl").resolve()
+            if candidate.is_relative_to(projects_root) and candidate.exists():
+                return candidate
+        except (ValueError, OSError):
+            return None
+
+    return None
+
+
 @click.command("log-response")
 @click.pass_context
 def log_response(ctx: click.Context) -> None:
@@ -206,29 +242,17 @@ def log_response(ctx: click.Context) -> None:
     raw_transcript_path = (
         data.get("transcript_path") or data.get("transcriptPath") or nested_transcript_path
     )
-    transcript_path = raw_transcript_path if isinstance(raw_transcript_path, str) else None
-
-    if not transcript_path or not Path(transcript_path).exists():
-        # Try to derive from validated session_id
-        raw_project_path = (
-            data.get("project_path")
-            or data.get("projectPath")
-            or data.get("cwd")
-            or data.get("workspace_path")
-        )
-        project_path = raw_project_path if isinstance(raw_project_path, str) else None
-
-        if session_id and project_path:
-            project_slug = project_path.replace("/", "-")
-            projects_root = (Path.home() / ".claude" / "projects").resolve()
-            candidate = (projects_root / project_slug / f"{session_id}.jsonl").resolve()
-            if candidate.is_relative_to(projects_root) and candidate.exists():
-                transcript_path = str(candidate)
-
-    if not transcript_path or not Path(transcript_path).exists():
+    raw_project_path = (
+        data.get("project_path")
+        or data.get("projectPath")
+        or data.get("cwd")
+        or data.get("workspace_path")
+    )
+    transcript = _resolve_transcript_path(raw_transcript_path, session_id, raw_project_path)
+    if transcript is None:
         return
 
-    last_response = _last_reply(Path(transcript_path))
+    last_response = _last_reply(transcript)
     if not last_response:
         return
 

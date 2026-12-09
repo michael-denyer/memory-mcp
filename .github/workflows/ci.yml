@@ -14,7 +14,6 @@ concurrency:
 
 jobs:
   lint:
-    name: Lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -31,7 +30,7 @@ jobs:
         run: uv python install 3.11
 
       - name: Install dependencies
-        run: uv sync --frozen --group dev
+        run: uv sync --locked --group dev
 
       - name: Run ruff linter
         run: uv run --no-sync ruff check src/ tests/
@@ -40,7 +39,6 @@ jobs:
         run: uv run --no-sync ruff format --check src/ tests/
 
   test:
-    name: Test
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -63,7 +61,7 @@ jobs:
         run: uv python install "$PYTHON_VERSION"
 
       - name: Install dependencies
-        run: uv sync --frozen --group dev
+        run: uv sync --locked --group dev
 
       - name: Run tests
         run: uv run --no-sync pytest -v --tb=short
@@ -87,7 +85,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --frozen --group dev
+        run: uv sync --locked --group dev
 
       - name: Run embedding tests
         env:
@@ -114,7 +112,7 @@ jobs:
         run: uv python install 3.11
 
       - name: Install pinned dev tools
-        run: uv sync --frozen --only-group dev
+        run: uv sync --locked --only-group dev
 
       - name: Run pre-commit
         run: uv run --no-sync pre-commit run --all-files

@@ -10,7 +10,12 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from memory_mcp.config import Settings, ensure_data_dir, get_settings
+from memory_mcp.config import (
+    Settings,
+    effective_embedding_revision,
+    ensure_data_dir,
+    get_settings,
+)
 from memory_mcp.logging import get_logger
 from memory_mcp.migrations import (
     SCHEMA,
@@ -136,8 +141,13 @@ class Database:
                 run_migrations(conn, version, self.settings)
                 conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
             if not repair and not self._stored_model(conn):
+                has_vectors = bool(conn.execute("SELECT 1 FROM memory_vectors LIMIT 1").fetchone())
+                revision = None if has_vectors else effective_embedding_revision(self.settings)
                 self._set_embedding_model_info(
-                    conn, self.settings.embedding_model, self.settings.embedding_dim
+                    conn,
+                    self.settings.embedding_model,
+                    self.settings.embedding_dim,
+                    revision,
                 )
 
     @staticmethod
@@ -145,20 +155,52 @@ class Database:
         row = conn.execute("SELECT value FROM metadata WHERE key='embedding_model'").fetchone()
         return row[0] if row else None
 
+    @staticmethod
+    def _stored_model_revision(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute(
+            "SELECT value FROM metadata WHERE key='embedding_model_revision'"
+        ).fetchone()
+        if not row or not isinstance(row[0], str):
+            return None
+        stripped = row[0].strip()
+        return stripped or None
+
     def _validate_vector_space(self, conn: sqlite3.Connection) -> None:
         schema = conn.execute(
             "SELECT sql FROM sqlite_master WHERE name='memory_vectors'"
         ).fetchone()[0]
         stored = self._stored_model(conn)
-        if not stored and conn.execute("SELECT 1 FROM memory_vectors LIMIT 1").fetchone():
+        has_vectors = bool(conn.execute("SELECT 1 FROM memory_vectors LIMIT 1").fetchone())
+        if not stored and has_vectors:
             # Older stores did not record the model. Only assume the historical default.
             stored = Settings.model_fields["embedding_model"].default
-        if f"FLOAT[{self.settings.embedding_dim}]" not in schema.upper() or (
-            stored and stored != self.settings.embedding_model
+        stored_revision = self._stored_model_revision(conn)
+        configured_revision = effective_embedding_revision(self.settings)
+        revision_mismatch = (
+            stored_revision is not None
+            and configured_revision is not None
+            and stored_revision != configured_revision
+        ) or (
+            stored_revision is not None
+            and configured_revision is None
+            and stored == self.settings.embedding_model
+        )
+        if (
+            f"FLOAT[{self.settings.embedding_dim}]" not in schema.upper()
+            or (stored and stored != self.settings.embedding_model)
+            or revision_mismatch
         ):
             raise EmbeddingDimensionError(
-                "Embedding model or dimension mismatch. Restore the previous configuration "
-                "or run memory-mcp-cli db-rebuild-vectors with the intended model and dimension."
+                "Embedding model, revision, or dimension mismatch. Restore the previous "
+                "configuration or run memory-mcp-cli db-rebuild-vectors with the intended "
+                "model, revision, and dimension."
+            )
+        if stored and stored_revision is None and configured_revision is not None and has_vectors:
+            log.warning(
+                "Existing vector index for '{}' has no recorded embedding_model_revision "
+                "(configured revision: {}); run memory-mcp-cli db-rebuild-vectors to record it.",
+                stored,
+                configured_revision,
             )
 
     @contextmanager
@@ -194,7 +236,11 @@ class Database:
             return result[0] if result else 0
 
     def _set_embedding_model_info(
-        self, conn: sqlite3.Connection, model: str, dimension: int
+        self,
+        conn: sqlite3.Connection,
+        model: str,
+        dimension: int,
+        revision: str | None = None,
     ) -> None:
         """Store embedding model info using existing connection.
 
@@ -215,6 +261,17 @@ class Database:
             """,
             (str(dimension),),
         )
+        normalized_rev = revision.strip() if isinstance(revision, str) else None
+        if normalized_rev:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO metadata (key, value)
+                VALUES ('embedding_model_revision', ?)
+                """,
+                (normalized_rev,),
+            )
+        else:
+            conn.execute("DELETE FROM metadata WHERE key = 'embedding_model_revision'")
 
     @property
     def _classifier(self) -> EmbeddingClassifier:

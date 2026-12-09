@@ -8,6 +8,8 @@ module.exports = {
   darkMode: 'class',
   content: [
     'src/memory_mcp/dashboard/templates/**/*.html',
+    './src/memory_mcp/dashboard/static/**/*.js',
+    '!./src/memory_mcp/dashboard/static/**/*.min.js',
     'src/memory_mcp/dashboard/app.py',
   ],
   theme: {

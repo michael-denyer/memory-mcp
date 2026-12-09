@@ -8,6 +8,7 @@ from pathlib import Path
 from memory_mcp.import_files import read_document
 from memory_mcp.logging import get_logger
 from memory_mcp.models import MemorySource, MemoryType
+from memory_mcp.redaction import redact_secrets
 from memory_mcp.storage.core import Database
 from memory_mcp.storage.hot_cache import promote_to_hot as promote
 from memory_mcp.storage.memory_crud import ValidationError, store_memory
@@ -101,6 +102,11 @@ def bootstrap_from_files(
             continue
 
         files_processed += 1
+
+        # Redact full document before chunking so multi-line blocks containing
+        # blank lines (such as PGP private key armor) cannot split header from body.
+        if db.settings.redact_secrets:
+            content = redact_secrets(content)
 
         # Parse into chunks (use markdown-aware parser for .md files)
         source_name = path.name

@@ -423,3 +423,10 @@ class TestDashboardHardening:
             asset_resp = client.get(asset)
             assert asset_resp.status_code == 200
             assert "javascript" in asset_resp.headers["content-type"]
+
+    def test_tailwind_config_scans_dashboard_js(self):
+        from pathlib import Path
+
+        config_path = Path(__file__).resolve().parents[1] / "scripts/tailwind.dashboard.config.js"
+        config_text = config_path.read_text(encoding="utf-8")
+        assert "./src/memory_mcp/dashboard/static/**/*.js" in config_text
