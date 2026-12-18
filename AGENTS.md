@@ -97,6 +97,7 @@ The CLI (`memory-mcp-cli`) and MCP tools power the plugin internally.
 ## Key Features by Version
 
 ### v0.10.0
+
 - **Hook-injected hot cache**: `memory-mcp-cli hot-cache` runs on `SessionStart` (`--force`) and `UserPromptSubmit`, with per-session injection stamps under `<db_dir>/injected/`
 - **In-place memory edits**: `update_memory` MCP tool edits content, tags, category, or type without losing access stats or knowledge graph edges
 - **Single embedding backend**: `sentence-transformers` on every platform (configurable device via `MEMORY_MCP_EMBEDDING_DEVICE`)
@@ -156,7 +157,7 @@ uv run ruff format .          # Format
 - **vec0 doesn't support INSERT OR REPLACE**: Always DELETE before INSERT for vector operations
 - **Two CLI entrypoints**: `memory-mcp` (server) vs `memory-mcp-cli` (tools) - don't confuse them
 - **Package name vs import name**: PyPI package is `hot-memory-mcp`, import as `memory_mcp`
-- **Version in __init__.py**: Uses `importlib.metadata` to read from pyproject.toml - don't hardcode
+- **Version in **init**.py**: Uses `importlib.metadata` to read from pyproject.toml - don't hardcode
 - **Dashboard CSS is compiled**: the dashboard serves a vendored, offline `src/memory_mcp/dashboard/static/tailwind.css` (no CDN). Run `scripts/build-dashboard-css.sh` after adding new Tailwind classes to any dashboard template, or they won't be styled.
 
 ## Release Process

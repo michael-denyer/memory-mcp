@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- CI fails when line coverage drops below 87%, and runs actionlint and markdownlint through
+  pre-commit. Hypothesis property tests cover secret redaction and salience scoring.
+
 ## [0.11.1] - 2026-12-09
 
 ### Security
@@ -134,6 +139,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Both resources logged themselves as `hot-cache`** - `memory://promoted-memories` now logs
   `promoted-memories`, so injection analysis can tell the two apart. `memory://hot-cache` also
   records its hit and miss counts, which only the promoted resource did
+- **Apple Silicon import crash** - `is_mlx_available()` caught only `ImportError`, so the
+  `AttributeError` that `transformers` 5.13 raises through `mlx_lm` killed the server, the CLI
+  and every hook at import time on every Apple Silicon machine. Any failure in the MLX import
+  chain now means MLX is unavailable, logs one warning naming the exception type, and falls
+  back to the sentence-transformers backend. A new `test-macos` CI job covers this path, which
+  the Ubuntu-only matrix never ran.
 
 ### Removed
 
@@ -186,15 +197,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **MLX embedding support** - The `mlx-embeddings` dependency, the `mlx` optional extra in
   `pyproject.toml` and the `MLXEmbeddingProvider` class are gone, along with the `auto` and
   `mlx` values of the embedding backend selection
-
-### Fixed
-
-- **Apple Silicon import crash** - `is_mlx_available()` caught only `ImportError`, so the
-  `AttributeError` that `transformers` 5.13 raises through `mlx_lm` killed the server, the CLI
-  and every hook at import time on every Apple Silicon machine. Any failure in the MLX import
-  chain now means MLX is unavailable, logs one warning naming the exception type, and falls
-  back to the sentence-transformers backend. A new `test-macos` CI job covers this path, which
-  the Ubuntu-only matrix never ran.
 
 ## [0.8.0] - 2026-07-02
 
@@ -678,7 +680,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Dashboard enhancements** - Full-featured web dashboard at http://127.0.0.1:8765
+- **Dashboard enhancements** - Full-featured web dashboard at <http://127.0.0.1:8765>
   - **Mining page** (`/mining`) - Review and approve/reject mined patterns
   - **Injections page** (`/injections`) - Track hot cache/working-set injections over time
   - **Sessions page** (`/sessions`) - Browse conversation sessions and their memories

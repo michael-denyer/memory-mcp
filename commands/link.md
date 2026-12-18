@@ -6,11 +6,13 @@ argument-hint: <from-id> <to-id> [relation-type]
 Create a relationship between two memories in the knowledge graph.
 
 Arguments:
+
 - $1: Source memory ID (required)
 - $2: Target memory ID (required)
 - $3: Relation type (optional, default: relates_to)
 
 **Relation types:**
+
 - `relates_to`: General relationship
 - `depends_on`: Prerequisite knowledge
 - `supersedes`: Replaces older information

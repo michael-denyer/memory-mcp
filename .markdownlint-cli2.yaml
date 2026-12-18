@@ -1,0 +1,16 @@
+config:
+  # Prose, tables and command lines run past any fixed width.
+  MD013: false
+  # Tables use compact pipes. Aligning every column rewrites whole tables on each edit.
+  MD060: false
+  # Keep a Changelog repeats Added, Changed and Fixed under each release.
+  MD024:
+    siblings_only: true
+  # Slash-command files under commands/ open with front matter and an instruction, not a heading.
+  MD041: false
+  # The README's centred header and collapsible sections.
+  MD033:
+    allowed_elements: [div, br, details, summary]
+# Dated implementation plans, kept as written.
+ignores:
+  - ".planning/**"

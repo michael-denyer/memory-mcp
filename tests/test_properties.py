@@ -1,0 +1,98 @@
+"""Property tests for secret redaction and salience scoring."""
+
+from datetime import UTC, datetime, timedelta
+
+from hypothesis import given
+from hypothesis import strategies as st
+
+from memory_mcp.redaction import redact_secrets
+from memory_mcp.scoring import compute_salience_score
+
+
+def _token(prefix: str, alphabet: str, min_size: int, max_size: int | None = None):
+    body = st.text(alphabet=alphabet, min_size=min_size, max_size=max_size or min_size + 30)
+    return body.map(lambda b: prefix + b)
+
+
+_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+_UPPER_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+provider_tokens = st.one_of(
+    _token("sk-ant-", _ALNUM + "_-", 20),
+    _token("github_pat_", _ALNUM + "_", 20),
+    _token("ghp_", _ALNUM, 36),
+    _token("xoxb-", _ALNUM + "-", 10),
+    _token("AKIA", _UPPER_DIGITS, 16, 16),
+    _token("AIza", _ALNUM + "_-", 35, 35),
+)
+
+# Assemble the key labels at runtime so secret scanners ignore them.
+_DASHES = "-" * 5
+_KEY_LABEL = " ".join(["PRIVATE", "KEY"])
+_OPENSSH_LABEL = " ".join(["OPENSSH", "PRIVATE", "KEY"])
+
+# Fragments that the redaction patterns key on, so generated text exercises them.
+_FRAGMENTS = [
+    "password: ",
+    "token=",
+    "api_key = ",
+    "bearer ",
+    "postgres://user:",
+    "@host/db",
+    f"{_DASHES}BEGIN {_KEY_LABEL}{_DASHES}",
+    f"{_DASHES}END {_KEY_LABEL}{_DASHES}",
+    f"{_DASHES}BEGIN {_OPENSSH_LABEL}{_DASHES}\n",
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n",
+    "[REDACTED]",
+    "\n",
+    " ",
+]
+texts = st.lists(st.one_of(st.text(max_size=20), st.sampled_from(_FRAGMENTS)), max_size=12).map(
+    "".join
+)
+
+
+@given(prefix=texts, token=provider_tokens, suffix=texts)
+def test_redaction_removes_planted_provider_token(prefix: str, token: str, suffix: str) -> None:
+    assert token not in redact_secrets(f"{prefix} {token} {suffix}")
+
+
+@given(text=texts)
+def test_redaction_is_idempotent(text: str) -> None:
+    once = redact_secrets(text)
+    assert redact_secrets(once) == once
+
+
+unit = st.floats(min_value=0.0, max_value=1.0)
+access_counts = st.integers(min_value=0, max_value=1_000)
+ages = st.floats(min_value=0.0, max_value=3_650.0)
+
+
+@given(importance=unit, trust=unit, accesses=access_counts, age_days=st.none() | ages)
+def test_salience_stays_within_unit_interval(
+    importance: float, trust: float, accesses: int, age_days: float | None
+) -> None:
+    last = None if age_days is None else datetime.now(UTC) - timedelta(days=age_days)
+    assert 0.0 <= compute_salience_score(importance, trust, accesses, last) <= 1.0
+
+
+@given(importance=unit, trust=unit, low=access_counts, extra=access_counts, age_days=ages)
+def test_salience_never_drops_with_more_accesses(
+    importance: float, trust: float, low: int, extra: int, age_days: float
+) -> None:
+    last = datetime.now(UTC) - timedelta(days=age_days)
+    fewer = compute_salience_score(importance, trust, low, last)
+    more = compute_salience_score(importance, trust, low + extra, last)
+    assert more >= fewer
+
+
+@given(importance=unit, trust=unit, accesses=access_counts, recent=ages, extra=ages)
+def test_salience_never_rises_with_age(
+    importance: float, trust: float, accesses: int, recent: float, extra: float
+) -> None:
+    now = datetime.now(UTC)
+    newer = compute_salience_score(importance, trust, accesses, now - timedelta(days=recent))
+    older = compute_salience_score(
+        importance, trust, accesses, now - timedelta(days=recent + extra)
+    )
+    assert older <= newer

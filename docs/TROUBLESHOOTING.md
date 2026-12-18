@@ -7,16 +7,19 @@ Common issues and solutions for Memory MCP.
 **Symptom**: Claude Code shows "memory" server as disconnected
 
 1. **Check the command works directly**:
+
    ```bash
    memory-mcp
    ```
 
 2. **Verify installation**:
+
    ```bash
    which memory-mcp  # Should return a path
    ```
 
 3. **Check Python version**: Requires 3.11+
+
    ```bash
    python --version
    ```
@@ -36,17 +39,20 @@ memory-mcp-cli db-rebuild-vectors
 **Symptom**: Promoted memories don't appear in hot cache
 
 1. **Check hot cache status**:
+
    ```bash
    memory-mcp-cli status
    ```
 
 2. **Verify memory exists**:
-   ```
+
+   ```text
    [In Claude] list_memories(limit=10)
    ```
 
 3. **Manually promote**:
-   ```
+
+   ```text
    [In Claude] promote(memory_id)
    ```
 
@@ -61,12 +67,14 @@ This is expected - the embedding model (~90MB) downloads on first use. Subsequen
 **Symptom**: SQLite errors or unexpected behavior
 
 1. **Backup and recreate**:
+
    ```bash
    mv ~/.memory-mcp/memory.db ~/.memory-mcp/memory.db.bak
    # Server will create fresh database on next start
    ```
 
 2. **Re-bootstrap from project docs**:
+
    ```bash
    memory-mcp-cli bootstrap
    ```

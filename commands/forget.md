@@ -12,6 +12,7 @@ Use `mcp__memory__forget` tool.
 **Warning**: This is permanent and cannot be undone.
 
 Before deleting, consider:
+
 - Is it superseded? Use `/memory-mcp:link` with `supersedes` relation
 - Should it just leave hot cache? Use `/memory-mcp:hot-cache demote`
 

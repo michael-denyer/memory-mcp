@@ -10,7 +10,7 @@ This principle drives every architectural decision. We optimize for the common c
 
 ## Two-Tier Memory Architecture
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                      Claude / LLM                            │
 └─────────────────────────────────────────────────────────────┘
@@ -42,7 +42,8 @@ This principle drives every architectural decision. We optimize for the common c
 - **Pinning**: Items can be pinned to prevent eviction
 
 **Scoring Formula**:
-```
+
+```text
 hot_score = (access_weight × access_count) + (recency_weight × recency_boost)
 recency_boost = 0.5^(days_since_access / halflife_days)
 ```
@@ -54,7 +55,8 @@ recency_boost = 0.5^(days_since_access / halflife_days)
 - **Search**: Cosine similarity with composite ranking
 
 **Ranking Formula**:
-```
+
+```text
 composite_score = (similarity_weight × similarity) +
                   (recency_weight × recency_score) +
                   (access_weight × normalized_access)
@@ -103,7 +105,7 @@ graph TB
 
 ## Module Structure
 
-```
+```text
 src/memory_mcp/
 ├── server/             # MCP server package
 │   ├── __init__.py     # Exports main(), mcp app
@@ -221,6 +223,7 @@ graph TB
 **Alternatives considered**: Pinecone, Weaviate, Milvus, Chroma
 
 **Rationale**:
+
 - **Local-first**: No network dependency, instant startup
 - **Simplicity**: Single file database, easy backup/restore
 - **Scale**: Handles thousands of memories efficiently
@@ -235,6 +238,7 @@ graph TB
 **Alternatives considered**: OpenAI embeddings, larger BERT models
 
 **Rationale**:
+
 - **Local**: No API calls, no costs, offline capable
 - **Fast**: ~50ms per embedding on CPU
 - **Small**: 90MB model, 384 dimensions
@@ -247,6 +251,7 @@ graph TB
 **Chose**: Frequency-based with configurable thresholds
 
 **Design**:
+
 - Promote after 3 accesses (configurable)
 - Demote after 14 days without access (configurable)
 - Evict lowest-scored when cache full
@@ -258,6 +263,7 @@ graph TB
 **Chose**: Decay-based trust with explicit validation/invalidation
 
 **Design**:
+
 - Manual memories start at 1.0 trust
 - Trust decays over time (type-specific half-lives)
 - Explicit validation/invalidation adjusts trust
@@ -269,6 +275,7 @@ graph TB
 **Chose**: Simple typed relationships stored in SQLite
 
 **Relation types**:
+
 - `relates_to`: General association
 - `depends_on`: Prerequisite
 - `supersedes`: Replaces older info
@@ -283,6 +290,7 @@ graph TB
 **Chose**: Markov chain of access sequences
 
 **Design**:
+
 - Record (memory_A, memory_B) when accessed together
 - Build transition probabilities
 - Pre-warm cache with predicted next memories after each recall
@@ -294,6 +302,7 @@ graph TB
 **Principle**: Maximum value with minimal configuration
 
 Default settings are optimized for immediate value:
+
 - Predictive cache: Enabled by default
 - Auto-promote/demote: Enabled
 

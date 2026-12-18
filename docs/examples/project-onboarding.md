@@ -10,7 +10,7 @@ You're starting work on a new project and want Claude to remember the important 
 
 If your project has README.md or CLAUDE.md, the hot cache auto-populates on first access:
 
-```
+```text
 # Via CLI
 uv run memory-mcp-cli bootstrap
 
@@ -25,7 +25,7 @@ For manual control, follow the steps below.
 
 Tell Claude about your project:
 
-```
+```text
 You: "Remember that this project uses FastAPI with PostgreSQL and pgvector for
      vector similarity search. We use pytest for testing and ruff for linting."
 
@@ -38,7 +38,7 @@ Claude: [calls remember(content="This project uses FastAPI with PostgreSQL and
 
 Store architecture decisions:
 
-```
+```text
 You: "Remember that we use a hexagonal architecture with ports and adapters.
      Domain logic is in src/domain/, adapters in src/adapters/."
 
@@ -53,7 +53,7 @@ Claude: [calls remember(content="Uses hexagonal architecture with ports and
 
 For facts you'll need every session, promote them:
 
-```
+```text
 You: "Promote the tech stack memory to hot cache"
 
 Claude: [calls promote(1)]
@@ -65,7 +65,7 @@ Claude: [calls promote(1)]
 
 In a new session, Claude automatically has hot cache context. For other facts:
 
-```
+```text
 You: "What testing framework does this project use?"
 
 Claude: [calls recall("testing framework")]
@@ -77,7 +77,7 @@ Claude: "This project uses pytest for testing."
 
 ## Step 4: Check What's Stored
 
-```
+```text
 You: "What do you remember about this project?"
 
 Claude: [calls hot_cache_status()]

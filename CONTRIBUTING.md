@@ -26,7 +26,7 @@ uv run pytest -v
 
 ## Project Structure
 
-```
+```text
 src/memory_mcp/
 ├── server/             # MCP server package
 │   ├── app.py          # FastMCP setup, resources, lifespan
@@ -92,9 +92,12 @@ uv run pytest tests/test_storage.py -v
 # Run tests matching a pattern
 uv run pytest -k "hot_cache" -v
 
-# Run with coverage
-uv run pytest --cov=memory_mcp --cov-report=term-missing
+# Run with coverage, failing below the floor CI enforces
+uv run pytest --cov=memory_mcp --cov-report=term-missing --cov-fail-under=87
 ```
+
+`tests/test_properties.py` holds Hypothesis property tests for secret redaction and salience
+scoring.
 
 ### Writing Tests
 
@@ -114,6 +117,7 @@ uv run pytest --cov=memory_mcp --cov-report=term-missing
 ### Development Workflow
 
 1. Create a branch from `main`:
+
    ```bash
    git checkout -b feature/your-feature-name
    ```
@@ -123,11 +127,13 @@ uv run pytest --cov=memory_mcp --cov-report=term-missing
 3. Add or update tests as needed
 
 4. Ensure all tests pass:
+
    ```bash
    uv run pytest -v
    ```
 
 5. Commit with a descriptive message:
+
    ```bash
    git commit -m "feat: add support for custom embedding models"
    ```

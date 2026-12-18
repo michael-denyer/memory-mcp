@@ -37,7 +37,8 @@ Store a new memory with semantic embedding.
 **Returns**: `{success, message, memory_id, was_duplicate?}`
 
 **Example**:
-```
+
+```text
 remember(content="This project uses PostgreSQL with pgvector", memory_type="project", tags=["database"])
 ```
 
@@ -75,6 +76,7 @@ Semantic search with confidence gating and composite ranking.
 | `expand_relations` | bool | No | `null` | Override configured graph expansion |
 
 **Modes**:
+
 | Mode | Threshold | Limit | Use Case |
 |------|-----------|-------|----------|
 | `precision` | 0.8 | 3 | High confidence, specific answers |
@@ -139,6 +141,7 @@ Record that a recalled memory was useful. The hot cache injection footer asks Cl
 Show current hot cache contents, metrics, and effectiveness.
 
 **Returns**: `HotCacheResponse` with:
+
 - `items`: Current hot memories
 - `max_items`, `current_count`, `pinned_count`
 - `metrics`: hits, misses, evictions, promotions
@@ -201,6 +204,7 @@ Import regular UTF-8 documents up to 4 MiB each. Bootstrap rejects symlinks bene
 | `tags` | list[str] | No | `null` | Tags to apply |
 
 **Auto-detected files** (priority order):
+
 1. README.md, README
 2. CONTRIBUTING.md
 3. docs/README.md
@@ -223,6 +227,7 @@ Create a typed relationship between memories.
 | `relation_type` | string | Yes | - | Relationship type |
 
 **Relation types**:
+
 | Type | Description |
 |------|-------------|
 | `relates_to` | General association |
@@ -286,7 +291,8 @@ Auto-injectable system context with high-confidence patterns.
 - Records hit/miss metrics
 
 **Content format**:
-```
+
+```text
 [MEMORY: Hot Cache - High-confidence patterns]
 - Memory content 1 [tag1, tag2]
 - Memory content 2
