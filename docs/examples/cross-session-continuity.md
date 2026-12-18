@@ -8,7 +8,7 @@ You made important decisions in yesterday's session. Today you need to continue 
 
 ## Session 1: Making Decisions
 
-```
+```text
 You: "We decided to use JWT with RS256 for auth because we need key rotation.
      Remember this decision."
 
@@ -32,7 +32,7 @@ Claude: [calls remember(content="Token configuration: 15-minute access tokens,
 
 Next day, in a new session:
 
-```
+```text
 You: "I'm implementing the auth system. What did we decide about tokens?"
 
 Claude: [calls recall("authentication token configuration decision")]
@@ -54,7 +54,7 @@ Shall I implement the token generation code?"
 
 As you work, store what you learn:
 
-```
+```text
 You: "Remember that we're using python-jose for JWT handling, installed with
      uv add python-jose[cryptography]"
 
@@ -67,7 +67,7 @@ Claude: [calls remember(content="JWT implementation: Using python-jose library
 
 ## Recall Modes for Different Needs
 
-```
+```text
 # High-confidence answers only (for implementation)
 Claude: [calls recall("JWT implementation", mode="precision")]
 
@@ -82,7 +82,7 @@ Claude: [calls recall_with_fallback("auth token")]
 
 Use the knowledge graph to connect related memories:
 
-```
+```text
 You: "Link the JWT algorithm decision to the token expiry decision"
 
 Claude: [calls link_memories(from_id=5, to_id=6, relation="related_to",
@@ -101,7 +101,7 @@ Claude: [calls get_related_memories(memory_id=5, direction="both")]
 
 If you discover a memory is outdated or confirmed correct:
 
-```
+```text
 You: "The 15-minute token expiry is working well, strengthen that memory"
 
 Claude: [calls strengthen_trust(memory_id=6, amount=0.1,

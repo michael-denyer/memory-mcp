@@ -207,6 +207,7 @@ Memory MCP works with any MCP-compatible client (Claude Code, Codex, etc.).
 Both clients share the same database - memories learned in one are available in the other:
 
 **Claude Code** (`~/.claude.json`):
+
 ```json
 {
   "mcpServers": {

@@ -27,7 +27,7 @@ the injected memories was useful, which is the signal that keeps it in the hot c
 
 ## Quick Start
 
-```
+```text
 remember("FastAPI with async endpoints for all APIs", memory_type="project", tags=["tech-stack"])
 recall("what framework for backend")
 mark_memory_used(id)
@@ -36,6 +36,7 @@ mark_memory_used(id)
 ## Tools
 
 ### Storage
+
 | Tool | Purpose |
 |------|---------|
 | `remember(content, memory_type, tags)` | Store new memory |
@@ -50,6 +51,7 @@ mark_memory_used(id)
 **Recall modes**: `precision` (few, high-confidence), `balanced` (default), `exploratory` (many results)
 
 ### Hot Cache
+
 | Tool | Purpose |
 |------|---------|
 | `hot_cache_status()` | View hot cache contents |
@@ -60,6 +62,7 @@ mark_memory_used(id)
 | `mark_memory_used(memory_id)` | Record that a memory was useful |
 
 ### Knowledge Graph
+
 | Tool | Purpose |
 |------|---------|
 | `link_memories(from_id, to_id, relation)` | Connect memories |
@@ -68,6 +71,7 @@ mark_memory_used(id)
 **Relation types**: `relates_to`, `depends_on`, `supersedes`, `refines`, `contradicts`, `elaborates`
 
 ### Sessions and setup
+
 | Tool | Purpose |
 |------|---------|
 | `end_session(session_id)` | Consolidate a session's episodic memories |
@@ -96,23 +100,27 @@ without access.
 ## Common Workflows
 
 ### Project setup
-```
+
+```text
 bootstrap_project(root_path=".")
 ```
 
 ### Daily work
-```
+
+```text
 remember("Decided to use PostgreSQL for main DB", memory_type="project", tags=["decision", "database"])
 recall("database decision")
 ```
 
 ### Session end
-```
+
+```text
 end_session(session_id, promote_top=true)
 ```
 
 ### Knowledge linking
-```
+
+```text
 link_memories(postgres_id, pgvector_id, "depends_on")
 recall("PostgreSQL", expand_relations=true)
 ```
