@@ -1,12 +1,27 @@
 """Property tests for secret redaction and salience scoring."""
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 from hypothesis import given
 from hypothesis import strategies as st
 
 from memory_mcp.redaction import redact_secrets
 from memory_mcp.scoring import compute_salience_score
+
+_NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return _NOW
+
+
+def _frozen_clock():
+    # compute_salience_score reads the clock itself. Two calls a few microseconds apart can round
+    # to different values at a 0.001 boundary, so the comparisons below pin the clock.
+    return patch("memory_mcp.scoring.datetime", _FrozenDatetime)
 
 
 def _token(prefix: str, alphabet: str, min_size: int, max_size: int | None = None):
@@ -80,9 +95,10 @@ def test_salience_stays_within_unit_interval(
 def test_salience_never_drops_with_more_accesses(
     importance: float, trust: float, low: int, extra: int, age_days: float
 ) -> None:
-    last = datetime.now(UTC) - timedelta(days=age_days)
-    fewer = compute_salience_score(importance, trust, low, last)
-    more = compute_salience_score(importance, trust, low + extra, last)
+    last = _NOW - timedelta(days=age_days)
+    with _frozen_clock():
+        fewer = compute_salience_score(importance, trust, low, last)
+        more = compute_salience_score(importance, trust, low + extra, last)
     assert more >= fewer
 
 
@@ -90,9 +106,9 @@ def test_salience_never_drops_with_more_accesses(
 def test_salience_never_rises_with_age(
     importance: float, trust: float, accesses: int, recent: float, extra: float
 ) -> None:
-    now = datetime.now(UTC)
-    newer = compute_salience_score(importance, trust, accesses, now - timedelta(days=recent))
-    older = compute_salience_score(
-        importance, trust, accesses, now - timedelta(days=recent + extra)
-    )
+    with _frozen_clock():
+        newer = compute_salience_score(importance, trust, accesses, _NOW - timedelta(days=recent))
+        older = compute_salience_score(
+            importance, trust, accesses, _NOW - timedelta(days=recent + extra)
+        )
     assert older <= newer
