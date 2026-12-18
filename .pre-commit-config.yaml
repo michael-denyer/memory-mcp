@@ -28,7 +28,7 @@ repos:
       - id: mypy
         additional_dependencies:
           - pydantic==2.14.4
-          - pydantic-settings==2.16.3
+          - pydantic-settings==2.16.4
         args: [--ignore-missing-imports, --no-strict-optional]
         files: ^src/
   - repo: https://github.com/rhysd/actionlint
