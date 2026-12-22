@@ -42,11 +42,11 @@ jobs:
       # the base commit is absent (first push of a branch, force push). git log
       # shows no diff for merge commits by default, so --diff-merges=first-parent
       # is needed to scan secrets added while merging.
-      # gitleaks stops reading and still reports no leaks with exit 0 when its
-      # git log fails or writes any stderr line outside the few warnings it
-      # tolerates. The same git log runs first and fails the step in either
-      # case. The tolerated lines are copied from listenForStdErr in gitleaks
-      # 8.30.1 sources/git.go; check them when the version changes.
+      # gitleaks can report no leaks and exit 0 without reading every commit
+      # when its git log fails or writes a stderr line it does not tolerate, so
+      # run the same git log first and fail on either. The tolerated lines are
+      # copied from listenForStdErr in gitleaks 8.30.1 sources/git.go; check
+      # them when the version changes.
       - name: Scan new commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -60,7 +60,8 @@ jobs:
           status=0
           # shellcheck disable=SC2086 # gitleaks splits --log-opts on spaces too
           git log -p -U0 $log_opts > /dev/null 2> "$git_stderr" || status=$?
-          cat "$git_stderr" >&2
+          # The prefix stops git's text from being read as a workflow command.
+          sed 's/^/[git] /' "$git_stderr" >&2
           if [ "$status" -ne 0 ] || grep -v -F \
               -e 'exhaustive rename detection was skipped' \
               -e 'inexact rename detection was skipped' \
