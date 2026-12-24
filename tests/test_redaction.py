@@ -585,7 +585,7 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
             "{name: TOKEN, value: fakefake1234}, {name: HOST, value: db1.example.com}",
             "{name: TOKEN, value: [REDACTED]}, {name: HOST, value: db1.example.com}",
         ),
-        # Only the word is removed when no separator comes before it
+        # The rest of a command line or a sentence
         (
             "mysql --password fakefake1234 --host db1.example.com",
             "mysql --password [REDACTED] --host db1.example.com",
@@ -829,6 +829,14 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "secret bob2@example.com",
         "curl --token $TOKEN_2",
         "Connect-Db -Password $Password2",
+        "mysql --password -h10.0.0.1 -u bob",
+        "login --password --retry3times",
+        "secret_key =settings2.secret_key",
+        "if (token !=client2.token) {",
+        "return token ==client2.token",
+        "token &&client2.token",
+        "token ?client2.token : null",
+        "token +=chunk2.text",
         "docker build --secret id=token2,src=/tmp/token2 .",
         "--private-key /home/user1/key2",
         "--private-key key2.pem",
