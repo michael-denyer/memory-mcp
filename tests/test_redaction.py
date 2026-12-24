@@ -64,6 +64,13 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("password: Abcdefgh12!tail@more", "password: [REDACTED]"),
         ("password: Abcdefgh12&tail", "password: [REDACTED]"),
         ("password: Passw0rd()!xyz99", "password: [REDACTED]"),
+        # A bracket that never closes is not a call
+        ("password: Pa(ssw0rd12, user: bob", "password: [REDACTED], user: bob"),
+        ("{password: Pa(ssw0rd12, user: bob}", "{password: [REDACTED], user: bob}"),
+        ("password: S3cret[9kLm, user: bob", "password: [REDACTED], user: bob"),
+        # A capital letter after closing punctuation does not start a field name
+        ("password: A0000)A0 user: bob", "password: [REDACTED] user: bob"),
+        ("password: fakefake1234;Xy user: bob", "password: [REDACTED] user: bob"),
         # A value stops at the next label, so the secret after it is caught too
         ("token=ab$-password: fakefake1234", "token=ab$-password: [REDACTED]"),
         # A label word inside a value does not cut it
@@ -409,6 +416,7 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
             "Password=fakefake1234;Initial Catalog=Sales",
             "Password=[REDACTED];Initial Catalog=Sales",
         ),
+        ("Password=fakefake1234;User id=sa", "Password=[REDACTED];User id=sa"),
         (
             "password=fakefake1234;spring.datasource.url=jdbc:db://host/app",
             "password=[REDACTED];spring.datasource.url=jdbc:db://host/app",
@@ -437,6 +445,9 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "token: str|None=None",
         "password: list[str]",
         "token = f(user1)",
+        "token = f(user1, g(x))",
+        "token = f(user1,\n    x)",
+        "password: tuple[int32, str]",
         "if token==user.token&&ok:",
         '"password": {"type": "string"}',
         '{"token": "v1", "next": "v2"}',

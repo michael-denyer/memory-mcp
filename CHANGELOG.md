@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Redact a quoted secret after a label with a type, such as `password: str = "..."` or
   `const apiKey: string = "..."`.
 - Redact a quoted passphrase of four or more plain words.
+- Redact the whole of an unquoted password that has an open bracket before a comma, or a capital
+  letter after a closing bracket, when another field follows it.
 - Redact a quoted password that ends in a label word and a separator, such as
   `password="...token:"`.
 - Redact the whole of a GitHub App token whose JWT contains `sk-`, `ghp_` or `gho_` by chance.

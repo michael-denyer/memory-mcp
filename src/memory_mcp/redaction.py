@@ -103,8 +103,9 @@ _QUOTE = r"\\?['\"`]"
 _CLOSER = r"[,;&|)\]}'\"`]"
 _MARKER = r"\[(?:[A-Z_]+_)?REDACTED\]"
 # A Markdown field name is left out, because its markup could be part of a password.
+_FIELD = r"(?:[\w.\-]{1,40}|[A-Z][a-z]{1,20}(?: (?:[A-Z]\w{0,20}|id)){1,3})"  # Initial Catalog
 _NEXT_FIELD = (
-    rf"(?:(?:[\w.\-]{{1,40}}|[A-Z]\w{{0,20}}(?: \w{{1,20}}){{1,3}}){_PLAIN_SEPARATOR}"
+    rf"(?:{_FIELD}{_PLAIN_SEPARATOR}"
     r"|(?i:bearer)\s)"
 )
 _CLOSING = rf"{_CLOSER}{{1,9}}(?:\s|\Z|{_NEXT_FIELD})"
@@ -159,8 +160,13 @@ def _secret_start(char: str) -> str:
     them. Each search repeats ``char``, which cannot leave the value. The bound keeps a long line of
     labels linear.
     """
-    # f(user1), tuple[int32, ...], (RFC-7519) or <token-1>
-    bracketed_term = rf"[\w.]*[(\[{{<]{char}{{0,64}}[)\]}}>,]{_VALUE_END}"
+    # f(user1), (RFC-7519) or <token-1>, and tuple[int32, ...] if it closes or the line ends
+    closed = rf"[(\[{{<]{char}{{0,64}}[)\]}}>]"
+    unclosed = "|".join(
+        rf"\{start}{char}{{0,64}},(?=\s*?[\r\n]|[^\r\n]{{0,200}}\{end})"
+        for start, end in ("()", "[]", "{}", "<>")
+    )
+    bracketed_term = rf"[\w.]*(?:{closed}|{unclosed}){_VALUE_END}"
     return (
         rf"(?={_PLAIN}{{8}}|{_SIGN_AHEAD}(?!{_NOT_SECRET})(?={char}{{8}})"
         rf"(?:{char}{{0,64}}?{_SYMBOL}|(?!{bracketed_term}){char}{{0,64}}?[0-9]))"
