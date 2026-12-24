@@ -287,7 +287,6 @@ Run database maintenance (vacuum, analyze, auto-demote).
 Auto-injectable system context with high-confidence patterns.
 
 - Instant recall (no tool call needed)
-- Auto-bootstraps from README.md, CONTRIBUTING.md if empty
 - Records hit/miss metrics
 
 **Content format**:

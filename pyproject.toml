@@ -67,7 +67,7 @@ ignore_missing_imports = true
 no_strict_optional = true
 
 [tool.coverage.report]
-precision = 2  # At the default of 0, 86.5% rounds up to 87 and passes --cov-fail-under=87
+precision = 2  # At the default of 0, 86.6% rounds up to 87 and passes --cov-fail-under=87
 
 [dependency-groups]
 dev = [
