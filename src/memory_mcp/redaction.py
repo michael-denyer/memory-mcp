@@ -55,7 +55,8 @@ _CELL = rf"\|[ \t]*[*_`]{{0,4}}[\w \-]{{0,30}}?{_ANY_LABEL}[*_`:]{{0,5}}[ \t]*\|
 # "password is", "password" and "--password", with a space where a separator would be
 _GAP = rf"[ \t]+(?:(?:is|was)[ \t]+)?(?:{_QUOTE})?"
 # <password> and <db:password type="x">
-_TAG = rf"<[\w.:\-]{{0,60}}?(?:{_ANY_LABEL}|{_PWD})(?:\s[^<>]{{0,200}})?>"
+_TAG_NAME = rf"[\w.:\-]{{0,60}}?(?:{_ANY_LABEL}|{_PWD})"
+_TAG = rf"<{_TAG_NAME}(?:\s[^<>]{{0,200}})?>"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
@@ -295,6 +296,14 @@ _NOT_A_REFERENCE = (
 )
 # {"name": "max_token", "value": 4096.5}
 _PAIR_SEPARATOR = rf"{_PAIRED}(?!\s*[0-9.]+{_VALUE_END}){_NOT_A_REFERENCE}"
+
+
+def _pair(label: str) -> str:
+    """Match a pair with ``label`` as a string, or as the bare value of a name or key field."""
+    field = r"(?i:(?<![A-Za-z])(?:name|key))\s*[:=]\s*[\w.\-/]{0,60}?"
+    return rf"(?:{label}(?={_LABEL_QUOTE})|{field}{label}){_PAIR_SEPARATOR}"
+
+
 _KEY_SEPARATOR = (
     rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}"
     rf"|{_MARKDOWN}{_NOT_EMPTY}{_NOT_PROSE})"
@@ -353,13 +362,13 @@ _LABEL_SEPARATOR = (
 # Each line after it is one form of label and separator. In "password: SecretStr = [REDACTED]", the
 # type is not a value.
 _LABELLED_SECRET = (
-    r"(?=[_adepst\u017fADEPST])((?:"
+    r"(?=[_adeknpst\u017fADEKNPST])((?:"
     rf"{_UNDERSCORED}{_NOT_PROSE}"
     rf"|(?:{_ANY_LABEL}{_TYPED}|{_ARGUMENT})(?=\s*['\"]{_SIGN_AHEAD})"
     rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER}){_LABEL_SEPARATOR}"
     rf"|{_KEY_LABEL}{_KEY_SEPARATOR}"
-    rf"|{_ANY_LABEL}{_PAIR_SEPARATOR}"
-    rf"|{_PWD}(?:{_KEY_SEPARATOR}|{_PAIR_SEPARATOR}){_NOT_A_PATH}"
+    rf"|{_pair(_ANY_LABEL)}"
+    rf"|(?:{_PWD}{_KEY_SEPARATOR}|{_pair(_PWD)}){_NOT_A_PATH}"
     rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}"
     rf"|(?!\s*(?:{_FIELD_NAME}|{_MESSAGE}))(?=\s*['\"]))"
     rf")\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
@@ -367,7 +376,7 @@ _LABELLED_SECRET = (
 
 # After a gap, a secret is a whole word with a letter, and a digit or a symbol. A bot token has a
 # colon, and a long base64 key can have slashes.
-_GAP_CHAR = r"(?:[A-Za-z0-9_\-+=!@#$%^&*~?]|\.(?=[A-Za-z0-9])|:(?=[A-Za-z0-9_\-]{20}))"
+_GAP_CHAR = r"(?:[A-Za-z0-9_\-+=!@#$%^&*~?]|\.(?=[\w\-])|:(?=[A-Za-z0-9_\-]{20}))"
 _GAP_END = rf"(?=[.:)\]]{{0,3}}{_VALUE_END})"
 _GAP_WORD = (
     rf"(?:(?={_GAP_CHAR}{{0,64}}?(?:[0-9]|\w[!$%^~*]\w))(?={_GAP_CHAR}{{0,64}}?[A-Za-z])"
@@ -376,15 +385,17 @@ _GAP_WORD = (
     rf"[A-Za-z0-9+/]{{40,}}+={{0,2}}){_GAP_END}"
 )
 _DESCRIPTION = (
-    rf"(?:{_ALGORITHM}|{_FILE}|(?i:base[0-9]{{2}}(?:url)?|curve25519)"
+    rf"(?:{_FILE}|(?i:(?:scram-)?{_ALGORITHM}|base[0-9]{{2}}(?:url)?|curve25519"
+    r"|utf-?(?:8|16|32)(?:le|be)?|iso-8859-[0-9]{1,2})(?:-[a-z]{2,20}+)?"
     # base64-encoded, 32-character, v1.2.3-beta4 and OAuth2.0
     r"|[A-Za-z]{0,10}+[0-9]{1,4}+[a-z]{0,3}+(?:-[a-z]{2,20}+){1,4}+"
     r"|[A-Za-z]{0,12}+[0-9]{1,4}+(?:\.[0-9]{1,4}+)++[\w.\-]{0,40}+"
     # cl100k_base and __STEP_2__
     r"|_{0,2}+(?:[a-z]{1,20}+[0-9]{0,4}+[a-z]?+(?:_{1,2}+[a-z]{0,20}+[0-9]{0,4}+[a-z]?+){1,9}+"
     r"|[A-Z]{1,20}+[0-9]{0,4}+(?:_{1,2}+[A-Z]{0,20}+[0-9]{0,4}+){1,9}+)"
-    # $Password2, bob2@example.com and user=service1
-    r"|\$[A-Za-z_]\w*+|[\w.+\-]{1,40}@(?:[\w\-]{1,40}\.){1,4}[a-z]{2,6}|[A-Za-z_]{2,20}+=\S*+"
+    # $env:PASSWORD2, %PASSWORD2%, bob2@example.com and user=service1
+    r"|\$[A-Za-z_]\w*+(?:[.:]\w++)*+|%[A-Za-z_]\w*+%"
+    r"|[\w.+\-]{1,40}@(?:[\w\-]{1,40}\.){1,4}[a-z]{2,6}|[A-Za-z_]{2,20}+=\S*+"
     rf"){_GAP_END}"
 )
 # prod-db-2, ERC-1155, gpt-4o-mini, com.example.v1#Name and *oauth2.Token. After "password", a word
@@ -396,18 +407,25 @@ _JOINED_NAME = (
 )
 # "token !=x", "token &&x" and "--password --verbose", but not "password is -x" or "password '-x'"
 _BEFORE_OPERATOR = rf"{_ANY_LABEL}[ \t]+(?:[=&?\-]|[!%^~*+]=)"
-# The first line is the search aid of _LABELLED_SECRET. The label starts a word, which "tiktoken"
-# does not.
+# A label that starts a word, which "tiktoken" does not. The first part is the search aid of
+# _LABELLED_SECRET. In "Token nextToken2" the word is a name, so labels other than "password" need
+# "is" or "was" after them, or have to be a flag or the scheme of an Authorization header.
+_GAP_LABEL = (
+    r"(?:(?=[aepst\u017fAEPST])(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
+    rf"(?=(?i:pass)|{_ANY_LABEL}[ \t]+(?:is|was)[ \t])|(?<![\w\-])--?[\w\-]{{0,40}}?"
+    rf"|(?i:authorization)(?:{_LABEL_QUOTE})?[ \t]*[:=][ \t]*(?:{_QUOTE})?(?=(?i:token)[ \t]))"
+)
 _GAP_SECRET = (
-    r"((?=[aepst\u017fAEPST])(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
+    rf"({_GAP_LABEL}"
     rf"(?!{_BEFORE_OPERATOR})(?:(?=(?i:pass))|(?!{_ANY_LABEL}{_GAP}{_JOINED_NAME}))"
-    rf"{_ANY_LABEL}{_GAP})(?!{_DESCRIPTION}){_GAP_WORD}"
+    rf"{_ANY_LABEL}{_GAP})(?!{_DESCRIPTION}){_GAP_WORD}(?![ \t]*=[ \t])"
 )
 # The value of an XML element goes up to the closing tag. ${user.home}/.ssh/key is a reference.
 _TAG_CHAR = r"[^\s<>]"
 _TAG_SECRET = (
     rf"({_TAG}\s*+)(?!{_DESCRIPTION}|{_TAG_CHAR}{{0,64}}?\$\{{)"
-    rf"{_signed_secret(_TAG_CHAR, _VALUE_END)}{_TAG_CHAR}++(?:[ \t]++{_TAG_CHAR}++)*+(?=\s*</)"
+    rf"{_signed_secret(_TAG_CHAR, _VALUE_END)}{_TAG_CHAR}++(?:[ \t]++{_TAG_CHAR}++)*+"
+    rf"(?=\s*</{_TAG_NAME}\s*>)"
 )
 
 # Redaction patterns: (compiled_regex, replacement)
