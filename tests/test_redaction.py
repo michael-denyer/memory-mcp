@@ -241,6 +241,29 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("| password | Fake1{[}$Fake1 |", "| password | [REDACTED] |"),
         ("| password | fakefake1234 |\r\n| x |", "| password | [REDACTED] |\r\n| x |"),
         ("| bob | API key | `fakefake1234` | x |", "| bob | API key | [REDACTED] | x |"),
+        # A name and a value as two fields, as in Kubernetes, ECS and Terraform
+        ("- name: SECRET_KEY\n  value: fakefake1234", "- name: SECRET_KEY\n  value: [REDACTED]"),
+        (
+            "- name: 'DB_PASSWORD'\r\n  value: 'P@ss word 2024!'\r\n",
+            "- name: 'DB_PASSWORD'\r\n  value: [REDACTED]\r\n",
+        ),
+        (
+            '{"name": "SECRET_KEY", "value": "fakefake1234"}',
+            '{"name": "SECRET_KEY", "value": [REDACTED]}',
+        ),
+        (
+            '{\n  "Name": "DB_PWD",\n  "Value": "P@ssw0rd!2024"\n}',
+            '{\n  "Name": "DB_PWD",\n  "Value": [REDACTED]\n}',
+        ),
+        (
+            r"{\"name\":\"api_key\",\"value\":\"fakefake1234\"}",
+            r"{\"name\":\"api_key\",\"value\":[REDACTED]}",
+        ),
+        (
+            'name  = "auth.password"\n  value = "fakefake1234"',
+            'name  = "auth.password"\n  value = [REDACTED]',
+        ),
+        ("{key: token, value: 'fakefakefake'}", "{key: token, value: [REDACTED]}"),
     ],
 )
 def test_labelled_secret_is_redacted_whole(text, expected):
@@ -419,6 +442,14 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
             "| Password | fakefake1234 | Token | fakefake5678 |",
             "| Password | [REDACTED] | Token | [REDACTED] |",
         ),
+        (
+            '[{"name":"A_TOKEN","value":"fakefake1234"},{"name":"B_KEY","value":"token=fakefake5678"}]',
+            '[{"name":"A_TOKEN","value":[REDACTED]},{"name":"B_KEY","value":"token=[REDACTED]"}]',
+        ),
+        (
+            "- name: TOKEN\n  value: fakefake1234\n- name: PASSWORD\n  value: fakefake5678",
+            "- name: TOKEN\n  value: [REDACTED]\n- name: PASSWORD\n  value: [REDACTED]",
+        ),
     ],
 )
 def test_neighbouring_text_does_not_shield_a_secret(text, expected):
@@ -486,6 +517,19 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
         # A shell default
         ("SECRET_KEY=${SECRET_KEY:-changeme1}", "SECRET_KEY=${SECRET_KEY:[REDACTED]}"),
         ("PASSWORD=${DJANGO_PASSWORD:-changeme1}", "PASSWORD=${DJANGO_PASSWORD:[REDACTED]}"),
+        # The next pair of a name and a value
+        (
+            "- name: DB_PASSWORD\n  value: fakefake1234\n- name: DB_HOST\n  value: db1.example.com",
+            "- name: DB_PASSWORD\n  value: [REDACTED]\n- name: DB_HOST\n  value: db1.example.com",
+        ),
+        (
+            '[{"name":"DB_PASSWORD","value":"fakefake1234"},{"name":"USER","value":"service1"}]',
+            '[{"name":"DB_PASSWORD","value":[REDACTED]},{"name":"USER","value":"service1"}]',
+        ),
+        (
+            "{name: TOKEN, value: fakefake1234}, {name: HOST, value: db1.example.com}",
+            "{name: TOKEN, value: [REDACTED]}, {name: HOST, value: db1.example.com}",
+        ),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):
@@ -674,6 +718,16 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "| `API_KEY` | `SERVICE_API_KEYS` |",
         "| token | 2026-01-02 | 12,345,678 |",
         "cat token | sha256sum | cut -c1-8",
+        # A name and a value as two fields, with no secret in the value
+        "- name: DB_PASSWORD\n  value:\n- name: DB_PORT2\n  value: x",
+        "- name: DB_PASSWORD\n  value: $(DB_PASSWORD_2)",
+        "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {name: db1-secret, key: password}",
+        '- name: API_KEY\n  value: "{{ .Values.apiKey2 }}"',
+        'name = "db_password"\n  value = var.db_password_2',
+        '{"name": "max_token", "value": 12345678}',
+        '{"name": "cost_per_token", "value": 0.000015}',
+        "check(token, value=parse(token2))",
+        "def set(token, value: Optional[int32] = None):",
         # Slugs and file names that contain a token prefix
         "sk-learn-compatible-estimators",
         "sk-admin-panel-access-control-settings",

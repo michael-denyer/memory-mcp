@@ -112,6 +112,8 @@ _FRAGMENTS = [
     "define('password', '",
     "| password | ",
     " |\n",
+    "- name: PASSWORD\n  value: ",
+    '{"name": "api_key", "value": "',
     "P@ssw0rd!2024",
     'os.environ["KEY1"]',
     "&user=",

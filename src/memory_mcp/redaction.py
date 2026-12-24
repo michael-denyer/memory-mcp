@@ -42,6 +42,11 @@ _TYPED = (
 )
 # config['password'] = and [password] =>
 _SUBSCRIPT = rf"(?:{_LABEL_QUOTE})?\]\s*=(?!=)"
+# {"name": "password", "value": and the same two fields on two lines, as in YAML
+_PAIRED = (
+    rf"(?:{_LABEL_QUOTE})?(?:\s*,|[ \t]*\r?\n)\s*(?:{_LABEL_QUOTE})?(?i:value)(?:{_LABEL_QUOTE})?"
+    r"[ \t]*[:=](?![=>])(?=[ \t]*\S)"
+)
 # define('password', and os.Setenv("DB_PASSWORD",
 _ARGUMENT = rf"(?i:define|setenv)\(\s*['\"][\w.\-]{{0,60}}?{_ANY_LABEL}['\"]\s*,"
 # | **Password:** |
@@ -50,8 +55,8 @@ _CELL = rf"\|[ \t]*[*_`]{{0,4}}[\w \-]{{0,30}}?{_ANY_LABEL}[*_`:]{{0,5}}[ \t]*\|
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
     # Credential keywords
-    rf"{_ANY_LABEL}(?:{_SEPARATOR}|{_TYPED}|{_SUBSCRIPT})",
-    _PWD + _SEPARATOR,
+    rf"{_ANY_LABEL}(?:{_SEPARATOR}|{_TYPED}|{_SUBSCRIPT}|{_PAIRED})",
+    rf"{_PWD}(?:{_SEPARATOR}|{_PAIRED})",
     _ARGUMENT,
     _CELL,
     # Connection strings with credentials
@@ -281,8 +286,10 @@ _NOT_A_REFERENCE = (
     rf"{_NOT_EMPTY}(?!\s*(?:{_CODE}|{_NAME}|{_KEY_NAME}{_VALUE_END}|{_FIELD_NAME}|{_ADDRESS}"
     rf"|{_TYPE})){_NOT_A_NAME}"
 )
+# {"name": "max_token", "value": 4096.5}
+_PAIR_SEPARATOR = rf"{_PAIRED}(?!\s*[0-9.]+{_VALUE_END}){_NOT_A_REFERENCE}"
 _KEY_SEPARATOR = (
-    rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}"
+    rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}|{_PAIR_SEPARATOR}"
     rf"|{_MARKDOWN}{_NOT_EMPTY}{_NOT_PROSE})"
 )
 # "pwd" is also the working directory, as in "PWD=/home/user1".
@@ -342,7 +349,7 @@ _LABELLED_SECRET = (
     r"(?=[_adepst\u017fADEPST])((?:"
     rf"{_UNDERSCORED}{_NOT_PROSE}"
     rf"|(?:{_ANY_LABEL}{_TYPED}|{_ARGUMENT})(?=\s*['\"]{_SIGN_AHEAD})"
-    rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER}){_LABEL_SEPARATOR}"
+    rf"|{_LABEL}(?:(?!{_TYPED}\s*{_MARKER}){_LABEL_SEPARATOR}|{_PAIR_SEPARATOR})"
     rf"|{_KEY_LABEL}{_KEY_SEPARATOR}"
     rf"|{_PWD}{_KEY_SEPARATOR}{_NOT_A_PATH}"
     rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}"
