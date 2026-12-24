@@ -1,12 +1,13 @@
 """Property tests for secret redaction and salience scoring."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
-from hypothesis import given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
-from memory_mcp.redaction import redact_secrets
+from memory_mcp.redaction import may_contain_secrets, redact_secrets
 from memory_mcp.scoring import compute_salience_score
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -24,22 +25,55 @@ def _frozen_clock():
     return patch("memory_mcp.scoring.datetime", _FrozenDatetime)
 
 
-def _token(prefix: str, alphabet: str, min_size: int, max_size: int | None = None):
+def _token(marker: str, prefix: str, alphabet: str, min_size: int, max_size: int | None = None):
     body = st.text(alphabet=alphabet, min_size=min_size, max_size=max_size or min_size + 30)
-    return body.map(lambda b: prefix + b)
+    return body.map(lambda b: (prefix + b, f"[{marker}_REDACTED]"))
 
 
 _ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 _UPPER_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+_BASE64URL = _ALNUM + "_-"
 
-provider_tokens = st.one_of(
-    _token("sk-ant-", _ALNUM + "_-", 20),
-    _token("github_pat_", _ALNUM + "_", 20),
-    _token("ghp_", _ALNUM, 36),
-    _token("xoxb-", _ALNUM + "-", 10),
-    _token("AKIA", _UPPER_DIGITS, 16, 16),
-    _token("AIza", _ALNUM + "_-", 35, 35),
+# GitHub App installation tokens are either opaque or an app ID and a JWT.
+_installation_jwts = st.lists(
+    st.text(alphabet=_BASE64URL, min_size=20, max_size=60), min_size=3, max_size=3
+).map(lambda parts: ("ghs_1234567_eyJ" + ".".join(parts), "[GITHUB_APP_TOKEN_REDACTED]"))
+
+# A random key always has a capital or a digit. A slug such as "sk-admin-panel-..." has neither.
+_scoped_openai_keys = (
+    st.sampled_from(["sk-proj-", "sk-svcacct-", "sk-service-", "sk-admin-"])
+    .flatmap(lambda prefix: _token("OPENAI_KEY", prefix, _BASE64URL, 20))
+    .filter(lambda planted: re.search("[A-Z0-9]", planted[0]))
 )
+
+# Each value is a token and the marker that must replace all of it.
+provider_tokens = st.one_of(
+    _token("ANTHROPIC_KEY", "sk-ant-", _BASE64URL, 20),
+    _token("OPENAI_KEY", "sk-", _ALNUM, 48),
+    _scoped_openai_keys,
+    _token("GITHUB_PAT", "github_pat_", _ALNUM + "_", 20),
+    _token("GITHUB_PAT", "ghp_", _ALNUM, 36),
+    _token("GITHUB_OAUTH", "gho_", _ALNUM, 36),
+    _token("GITHUB_APP_TOKEN", "ghs_", _ALNUM, 36),
+    _token("GITHUB_APP_TOKEN", "ghu_", _ALNUM, 36),
+    _token("GITHUB_APP_TOKEN", "ghr_", _ALNUM, 36),
+    _installation_jwts,
+    _token("SLACK_TOKEN", "xoxb-", _ALNUM + "-", 10),
+    _token("AWS_KEY", "AKIA", _UPPER_DIGITS, 16, 16),
+    _token("GCP_API_KEY", "AIza", _BASE64URL, 35, 35),
+)
+
+# The second kind has more symbols. Its first and last characters keep it from reading as a variable
+# or as the punctuation around a value. "%NAME%" is a Windows variable.
+passwords = st.one_of(
+    st.text(alphabet=_ALNUM + "_-./+!@#%^", min_size=8, max_size=40),
+    st.builds(
+        "{}{}{}".format,
+        st.sampled_from(_UPPER_DIGITS),
+        st.text(alphabet=_ALNUM + "_-./+!@#%^$*~?&;,|(){}[]", min_size=6, max_size=38),
+        st.sampled_from("0123456789"),
+    ),
+).filter(lambda text: redact_secrets(text) == text and not re.fullmatch("%[A-Z_]+%", text))
 
 # Assemble the key labels at runtime so secret scanners ignore them.
 _DASHES = "-" * 5
@@ -59,6 +93,13 @@ _FRAGMENTS = [
     f"{_DASHES}BEGIN {_OPENSSH_LABEL}{_DASHES}\n",
     "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n",
     "[REDACTED]",
+    '"password": "',
+    "P@ssw0rd!2024",
+    'os.environ["KEY1"]',
+    "&user=",
+    "://",
+    "'",
+    '"',
     "\n",
     " ",
 ]
@@ -67,12 +108,56 @@ texts = st.lists(st.one_of(st.text(max_size=20), st.sampled_from(_FRAGMENTS)), m
 )
 
 
-@given(prefix=texts, token=provider_tokens, suffix=texts)
-def test_redaction_removes_planted_provider_token(prefix: str, token: str, suffix: str) -> None:
-    assert token not in redact_secrets(f"{prefix} {token} {suffix}")
+@given(planted=provider_tokens)
+def test_redaction_replaces_provider_token_with_exactly_its_marker(
+    planted: tuple[str, str],
+) -> None:
+    token, marker = planted
+    assert redact_secrets(token) == marker
+    assert redact_secrets(f"use {token} here") == f"use {marker} here"
+    assert may_contain_secrets(token)
+
+
+@given(prefix=texts, planted=provider_tokens, suffix=texts)
+def test_redaction_removes_planted_provider_token(
+    prefix: str, planted: tuple[str, str], suffix: str
+) -> None:
+    token, _ = planted
+    tail = token[-12:]
+    assume(tail not in prefix + suffix)
+    assert tail not in redact_secrets(f"{prefix} {token} {suffix}")
+
+
+@given(password=passwords)
+def test_redaction_removes_the_whole_labelled_password(password: str) -> None:
+    assert redact_secrets(f"password: {password}") == "password: [REDACTED]"
+    assert redact_secrets(f'password="{password}" next') == "password=[REDACTED] next"
+
+
+@given(password=passwords, planted=provider_tokens)
+def test_redaction_removes_a_password_next_to_a_provider_token(
+    password: str, planted: tuple[str, str]
+) -> None:
+    token, marker = planted
+    assert redact_secrets(f'{{"password":"{password}","next":"{token}"}}') == (
+        f'{{"password":[REDACTED],"next":"{marker}"}}'
+    )
+    assert redact_secrets(f"password={password}&next={token}") == (
+        f"password=[REDACTED]&next={marker}"
+    )
 
 
 @given(text=texts)
+@example(text="token=postgres://user:x@host/db")
+@example(text="token=mysql://user:x@host1/db")
+@example(text="api_key=sk-proj-" + "A1" * 30)
+@example(text="token://x:!y@")
+@example(text="db://token:~@host")
+@example(text="token://,:?@")
+@example(text='password:"fakefake"0')
+@example(text='passwd:password:"fakefake')
+@example(text='passwd:"password:"fakefake""')
+@example(text='password = os.environ["KEY1"]')
 def test_redaction_is_idempotent(text: str) -> None:
     once = redact_secrets(text)
     assert redact_secrets(once) == once
