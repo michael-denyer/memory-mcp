@@ -29,6 +29,10 @@ TOKENS = [
 ]
 
 
+# "wrong" and "enter" are also words in error messages
+_SEED_PHRASE = "legal wrong thank year wave sausage worth useful enter winner thank yellow"
+
+
 @pytest.mark.parametrize(("token", "marker"), TOKENS, ids=[token[:9] for token, _ in TOKENS])
 def test_bare_token_is_replaced_by_its_marker(token, marker):
     assert redact_secrets(token) == marker
@@ -69,8 +73,11 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("{password: Pa(ssw0rd12, user: bob}", "{password: [REDACTED], user: bob}"),
         ("password: S3cret[9kLm, user: bob", "password: [REDACTED], user: bob"),
         ("password: Pa(ssw0rd12, user: bob,\n", "password: [REDACTED], user: bob,\n"),
+        ("password=Pa(ssw0rd12, user=bob,\nx=1", "password=[REDACTED], user=bob,\nx=1"),
         # A capital letter after closing punctuation does not start a field name
         ("password: A0000)A0 user: bob", "password: [REDACTED] user: bob"),
+        ("password: A0000)A0 User: bob", "password: [REDACTED] User: bob"),
+        ("password: Tom&Jerry99 User: bob", "password: [REDACTED] User: bob"),
         # A value stops at the next label, so the secret after it is caught too
         ("token=ab$-password: fakefake1234", "token=ab$-password: [REDACTED]"),
         # A label word inside a value does not cut it
@@ -174,6 +181,17 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         # A value that ends in a label word
         ("Passwords: Winter2024Password", "Passwords: [REDACTED]"),
         ("passcode: fake2024_key", "passcode: [REDACTED]"),
+        ("Passwords: summer24Secret", "Passwords: [REDACTED]"),
+        # A value that starts as a type or an algorithm does
+        ("Passphrase: Tiger<3cats>2024!", "Passphrase: [REDACTED]"),
+        ("Passphrase: Bcrypt2024", "Passphrase: [REDACTED]"),
+        # A value on the next line
+        ("AWS_SECRET_ACCESS_KEY=\nfakefake1234", "AWS_SECRET_ACCESS_KEY=\n[REDACTED]"),
+        ("SECRET_KEY=\nZmFrZWZha2UxMjM0NTY=", "SECRET_KEY=\n[REDACTED]"),
+        ("SECRET_KEY=\nfAk3=fake!1234", "SECRET_KEY=\n[REDACTED]"),
+        ("API key:\nfakeid.fakeid:fakefake1234", "API key:\n[REDACTED]"),
+        # A seed phrase may have any word in it
+        (f"Passphrase: '{_SEED_PHRASE}'", "Passphrase: [REDACTED]"),
         ("| Password | fake22Password |", "| Password | [REDACTED] |"),
         ("password: 'correct horse secret battery'", "password: [REDACTED]"),
         ("secret_key:\n  fakefake1234", "secret_key:\n  [REDACTED]"),
@@ -451,6 +469,13 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
         ("|Password|fakefake1234|db.example.com|", "|Password|[REDACTED]|db.example.com|"),
         ("| Password |fakefake1234|bob|", "| Password |[REDACTED]|bob|"),
         (r"| Password | fake\|fake1234 | bob |", "| Password | [REDACTED] | bob |"),
+        ("| Password | fakefake1234;user=bob |", "| Password | [REDACTED];user=bob |"),
+        ("| Password | <kbd>fakefake1234</kbd> |", "| Password | <kbd>[REDACTED]</kbd> |"),
+        ("| API key | `fakeid:fakefake1234` |", "| API key | [REDACTED] |"),
+        ("| Password | `Fake1;x:fake` |", "| Password | [REDACTED] |"),
+        ('| Secret | s3_token="P@ss w0rd!" | x |', "| Secret | s3_token=[REDACTED] | x |"),
+        # Code after a quoted value
+        ("c['password'] = 'fakefakefake' if x else y", "c['password'] = [REDACTED] if x else y"),
         # A shell default
         ("SECRET_KEY=${SECRET_KEY:-changeme1}", "SECRET_KEY=${SECRET_KEY:[REDACTED]}"),
         ("PASSWORD=${DJANGO_PASSWORD:-changeme1}", "PASSWORD=${DJANGO_PASSWORD:[REDACTED]}"),
@@ -576,23 +601,35 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "secretKey: Uint8Array;",
         "pub secret_key: Option<[u8; 32]>,",
         "token = sign(key2, user,\n    ttl)",
+        "token = sign(key2, ttl: 5,\n    x: 1\n)",
+        "secretKey: oauth2ClientSecret,",
         # A key with no value, before the next line
         "SECRET_KEY=\nDB_PORT=5432",
         "ENCRYPTION_KEY=\r\nS3_BUCKET=\r\n",
-        "secret_key:\n  db_port: 5432",
-        "[password] => \n    [host1] => db1",
+        "SECRET_KEY=\n#DB_PORT2=5432",
+        "aws_secret_access_key =\n[profile2]\n",
+        "secret_key:\n  s3_bucket: files",
+        "[password] => \n    [hostname1] => db1",
         # Algorithms and files
         "Encryption key: AES-256-GCM, rotated every 90 days",
         "Passwords: argon2id with 64 MB of memory",
         "Private key: id_ed25519",
         "Private key: /etc/nginx/ssl/site1.key",
+        "Private key: id_ed25519.",
+        "Private key: 2048-bit RSA",
         "| password | argon2id | memory 64MB |",
         "|Password|required|db1|",
+        "|password|argon2id|64MB|",
+        "|API key|${API_KEY_2}|prod|",
+        "|token|parse(token2)|x|",
+        "| password | nvarchar(255) | no |",
         "cat f | grep token | sha256sum |\n  cut -c1-8",
         # Messages
         '"token": "invalid token please try again"',
         "secret: 'missing webhook signing secret'",
         "$errors['password'] = 'Password is required';",
+        "$errors['password'] = 'Password too short';",
+        "$errors['password'] = \"Passwords don't match.\";",
         'secret_key = "s3_secret_key"',
         "ACCESS_KEY = 'aws_access_key_id'",
         'access_key: "AWS_ACCESS_KEY_ID"',

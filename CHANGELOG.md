@@ -24,10 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Redact a quoted passphrase of plain words, such as `"correct horse battery staple"`.
 - Flag a URL whose user name or password contains a symbol, such as `https://bob:p-w1234@host`, as
   text that may contain a secret. The password was already redacted before storage.
-- Redact only the default in `PASSWORD=${DJANGO_PASSWORD:-...}`. A second pass over the stored text
-  redacted part of the variable name too.
-- Redact the whole of an unquoted password that has an open bracket before a comma, or a capital
-  letter after a closing bracket, when another field follows it.
+- Leave `PASSWORD=${DJANGO_PASSWORD:[REDACTED]}` alone on a second pass over the stored text, which
+  redacted part of the variable name.
+- Redact more unquoted passwords whole when they contain a bracket, `&` or `;` and another field
+  follows, such as `password: Tom&Jerry99 User: bob`.
 - Redact a quoted password that ends in a label word and a separator, such as
   `password="...token:"`.
 - Redact the whole of a GitHub App token whose JWT contains `sk-`, `ghp_` or `gho_` by chance.
