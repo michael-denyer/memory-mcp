@@ -209,7 +209,7 @@ def _quoted_rest(group: int) -> str:
     for a quote after a redacted label, so that a second pass changes nothing.
     """
     value = rf"\s*(?:\{group}{_OPENS}|\[REDACTED\])"
-    next_label = rf"\\?{_ANY_LABEL}(?:{_SEPARATOR}{value}|\{group}\s*[:=])"
+    next_label = rf"\\?(?:{_ANY_LABEL}|{_PWD})(?:{_SEPARATOR}{value}|\{group}\s*[:=])"
     return rf"(?:(?!\{group}|{next_label})(?:\\.|[^\\\r\n]))*+\{group}"
 
 
@@ -417,9 +417,10 @@ _BEFORE_CODE = (
 _LONG_KEY = r"(?=(?:[A-Za-z+/_\-]{0,64}[0-9]){3})[A-Za-z0-9+/_\-]{32}"
 _GAP_LABEL = (
     r"(?:(?=[aepst\u017fAEPST])(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
-    rf"(?=(?i:pass)|{_ANY_LABEL}[ \t]+(?:(?:is|was)[ \t]|(?:{_QUOTE})?{_LONG_KEY}))"
+    rf"(?=(?i:pass)|{_ANY_LABEL}[ \t]+(?:(?:is|was)[ \t]|(?:{_QUOTE})?{_LONG_KEY})"
+    rf"|(?i:access[ _-]?key)[ \t]+(?:{_QUOTE})?[A-Za-z0-9+/]{{40}})"
     r"|(?<![\w\-])--?[\w\-]{0,40}?"
-    rf"|(?i:authorization)(?:{_LABEL_QUOTE})?[ \t]*[:=][ \t]*(?:{_QUOTE})?(?=(?i:token)[ \t]))"
+    rf"|(?i:authorization)(?:{_LABEL_QUOTE}\]?)?[ \t]*[:=][ \t]*(?:{_QUOTE})?(?=(?i:token)[ \t]))"
 )
 _GAP_SECRET = (
     rf"({_GAP_LABEL}"
@@ -428,8 +429,13 @@ _GAP_SECRET = (
 )
 # The value of an XML element goes up to the closing tag. ${user.home}/.ssh/key is a reference.
 _TAG_CHAR = r"[^\s<>]"
+# @jdbc.password@, #{bean.password} and /home/service1/.ssh/id_rsa
+_TAG_REFERENCE = (
+    r"(?:@[A-Za-z_.\-]++@|#\{[^\s<>{}]++\}"
+    r"|/(?:home|Users|root|etc|usr|var|opt|srv|mnt|run|tmp)/[\w./\-]++)(?=\s*<)"
+)
 _TAG_SECRET = (
-    rf"({_TAG}\s*+)(?!{_DESCRIPTION}|{_TAG_CHAR}{{0,64}}?\$\{{)"
+    rf"({_TAG}\s*+)(?!{_DESCRIPTION}|{_TAG_REFERENCE}|{_TAG_CHAR}{{0,64}}?\$\{{)"
     rf"{_signed_secret(_TAG_CHAR, _VALUE_END)}{_TAG_CHAR}++(?:[ \t]++{_TAG_CHAR}++)*+"
     rf"(?=\s*</{_TAG_NAME}\s*>)"
 )
