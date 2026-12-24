@@ -117,6 +117,8 @@ _FRAGMENTS = [
     "password is ",
     "--token ",
     "api key '",
+    "<password>",
+    "</password>",
     "P@ssw0rd!2024",
     'os.environ["KEY1"]',
     "&user=",
@@ -250,6 +252,17 @@ _words = st.text(alphabet=_ALNUM, min_size=8, max_size=80).filter(
 )
 def test_redaction_removes_a_password_with_no_separator(label: str, word: str, after: str) -> None:
     assert redact_secrets(f"{label}{word}{after}") == f"{label}[REDACTED]{after}"
+
+
+@given(
+    password=_keys.filter(
+        lambda text: re.search("[A-Za-z]", text) and not re.search(r"-|\$\{", text)
+    )
+)
+def test_redaction_removes_a_password_in_an_xml_element(password: str) -> None:
+    assert redact_secrets(f"<db><password>{password}</password><user>bob</user></db>") == (
+        "<db><password>[REDACTED]</password><user>bob</user></db>"
+    )
 
 
 @given(password=passwords, planted=provider_tokens)

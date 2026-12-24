@@ -283,6 +283,17 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("mysql --password fakefake1234", "mysql --password [REDACTED]"),
         ('login --db-password "P@ssw0rd!2024"', 'login --db-password "[REDACTED]"'),
         ("Connect-Db -Password fakefake1234", "Connect-Db -Password [REDACTED]"),
+        # XML elements
+        ("<password>fakefake1234</password>", "<password>[REDACTED]</password>"),
+        ("<client-secret>Fak3P@ss</client-secret>", "<client-secret>[REDACTED]</client-secret>"),
+        (
+            "<db:Password a='b'>Tom&amp;Jerry99</db:Password>",
+            "<db:Password a='b'>[REDACTED]</db:Password>",
+        ),
+        ("<dbPwd>P@ssw0rd!2024</dbPwd>", "<dbPwd>[REDACTED]</dbPwd>"),
+        ("<apiKey>Falcon_Castle47</apiKey>", "<apiKey>[REDACTED]</apiKey>"),
+        ("<password>Abcdefgh12 tail words</password>", "<password>[REDACTED]</password>"),
+        ("<password>\n  fakefake1234\n</password>", "<password>\n  [REDACTED]\n</password>"),
     ],
 )
 def test_labelled_secret_is_redacted_whole(text, expected):
@@ -482,6 +493,11 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
             "password is fakefake1234, token: fakefake5678",
             "password is [REDACTED], token: [REDACTED]",
         ),
+        (
+            "<token>fakefake1234</token><password>fakefake5678</password>",
+            "<token>[REDACTED]</token><password>[REDACTED]</password>",
+        ),
+        ("<secret>token=fakefake1234</secret>", "<secret>token=[REDACTED]</secret>"),
     ],
 )
 def test_neighbouring_text_does_not_shield_a_secret(text, expected):
@@ -578,6 +594,11 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
         ),
         (r"token is fakefake1234\nNext line", r"token is [REDACTED]\nNext line"),
         ("password fakefake1234,user=bob", "password [REDACTED],user=bob"),
+        # The elements around it
+        (
+            "<user>service1</user><password>fakefake1234</password><url>db1.example.com</url>",
+            "<user>service1</user><password>[REDACTED]</password><url>db1.example.com</url>",
+        ),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):
@@ -805,6 +826,19 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "--private-key /home/user1/key2",
         "--private-key key2.pem",
         "f'{token!r} token {token2!r}'",
+        # XML and JSX elements that hold no secret
+        "<password>required</password>",
+        "<password>${env.DB_PASSWORD_2}</password>",
+        "<privateKey>${user.home}/.ssh/id_rsa</privateKey>",
+        "<private-key>/etc/ssl/site1.key</private-key>",
+        "<token>user_id2</token>",
+        "<token>32 bytes</token>",
+        "<Token>{token2}</Token>",
+        "<Token>{tokens[0].value2}</Token>",
+        "<passwordExpiry>2026-12-24T10:00</passwordExpiry>",
+        "<password/><user>service1</user>",
+        "<password></password><user>service1</user>",
+        "<token>\n  <id>service1</id>\n</token>",
         # Slugs and file names that contain a token prefix
         "sk-learn-compatible-estimators",
         "sk-admin-panel-access-control-settings",

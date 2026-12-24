@@ -53,6 +53,8 @@ _ARGUMENT = rf"(?i:define|setenv)\(\s*['\"][\w.\-]{{0,60}}?{_ANY_LABEL}['\"]\s*,
 _CELL = rf"\|[ \t]*[*_`]{{0,4}}[\w \-]{{0,30}}?{_ANY_LABEL}[*_`:]{{0,5}}[ \t]*\|"
 # "password is", "password" and "--password", with a space where a separator would be
 _GAP = r"[ \t]+(?:(?:is|was)[ \t]+)?(?:\\?['\"`])?"
+# <password> and <db:password type="x">
+_TAG = rf"<[\w.:\-]{{0,60}}?(?:{_ANY_LABEL}|{_PWD})(?:\s[^<>]{{0,200}})?>"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
@@ -62,6 +64,7 @@ SENSITIVE_PATTERNS = (
     _ARGUMENT,
     _CELL,
     rf"{_ANY_LABEL}{_GAP}(?=\S{{0,64}}?[0-9])\S{{8}}",
+    _TAG,
     # Connection strings with credentials
     r"://[^:/\s]+:[^@\s/]+@",  # user:pass@host in URLs
     r"mongodb\+srv://.*:.*@",
@@ -311,18 +314,18 @@ _NOT_IN_CELL = (
 )
 
 
-def _cell_secret(char: str) -> str:
+def _signed_secret(char: str, end: str) -> str:
     """Build a lookahead for a secret of ``char`` with a letter, and a digit or a symbol."""
     return (
         rf"(?={char}*[A-Za-z])(?={char}{{0,64}}?(?:{_SYMBOL}|[0-9]))"
-        rf"{_secret_start(char, _CELL_END)}"
+        rf"{_secret_start(char, end)}"
     )
 
 
 _CELL_LINE = (
     rf"({_CELL}[ \t]*(?:<\w{{1,10}}>)*+)(?!{_NOT_IN_CELL})"
-    rf"(?:`{_cell_secret(_BACKTICKED_CHAR)}{_BACKTICKED_CHAR}++`(?=[ \t]*\|)"
-    rf"|['\"`]?+{_cell_secret(_CELL_CHAR)}"
+    rf"(?:`{_signed_secret(_BACKTICKED_CHAR, _CELL_END)}{_BACKTICKED_CHAR}++`(?=[ \t]*\|)"
+    rf"|['\"`]?+{_signed_secret(_CELL_CHAR, _CELL_END)}"
     rf"(?:(?:(?!{_CELL_FIELD}){_CELL_CHAR}){{8,}}+(?={_CELL_FIELD})"
     rf"|{_CELL_CHAR}++(?=[ \t]*\||</)))"
     r"(?=[^\r\n]{0,400}\|[ \t]*\r?$)"
@@ -395,6 +398,12 @@ _GAP_SECRET = (
     rf"(?:(?=(?i:pass))|(?!{_ANY_LABEL}{_GAP}{_JOINED_NAME})){_ANY_LABEL}{_GAP})"
     rf"(?!{_DESCRIPTION}){_GAP_WORD}"
 )
+# The value of an XML element goes up to the closing tag. ${user.home}/.ssh/key is a reference.
+_TAG_CHAR = r"[^\s<>]"
+_TAG_SECRET = (
+    rf"({_TAG}\s*+)(?!{_DESCRIPTION}|{_TAG_CHAR}{{0,64}}?\$\{{)"
+    rf"{_signed_secret(_TAG_CHAR, _VALUE_END)}{_TAG_CHAR}++(?:[ \t]++{_TAG_CHAR}++)*+(?=\s*</)"
+)
 
 # Redaction patterns: (compiled_regex, replacement)
 # Compiled at import time so concurrent writers share an immutable tuple.
@@ -445,7 +454,8 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"(://[^:/\s]+:)[^@\s/]+(@)", re.IGNORECASE, r"\1[REDACTED]\2"),
         # Bearer tokens
         (r"(bearer\s+)[A-Za-z0-9\-_.]{20,}", re.IGNORECASE, r"\1[REDACTED]"),
-        # Last, so that it only adds to what the rules above remove
+        # Last, so that they only add to what the rules above remove
+        (_TAG_SECRET, 0, r"\1[REDACTED]"),
         (_GAP_SECRET, 0, r"\1[REDACTED]"),
     )
 )
