@@ -74,6 +74,8 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("password: S3cret[9kLm, user: bob", "password: [REDACTED], user: bob"),
         ("password: Pa(ssw0rd12, user: bob,\n", "password: [REDACTED], user: bob,\n"),
         ("password=Pa(ssw0rd12, user=bob,\nx=1", "password=[REDACTED], user=bob,\nx=1"),
+        ("(password: Pa(ssw0rd12, user: bob,\nx: 1)", "(password: [REDACTED], user: bob,\nx: 1)"),
+        ("Passphrase: Falcon_Castle47. Next", "Passphrase: [REDACTED] Next"),
         # A capital letter after closing punctuation does not start a field name
         ("password: A0000)A0 user: bob", "password: [REDACTED] user: bob"),
         ("password: A0000)A0 User: bob", "password: [REDACTED] User: bob"),
@@ -473,6 +475,11 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
         ("| Password | <kbd>fakefake1234</kbd> |", "| Password | <kbd>[REDACTED]</kbd> |"),
         ("| API key | `fakeid:fakefake1234` |", "| API key | [REDACTED] |"),
         ("| Password | `Fake1;x:fake` |", "| Password | [REDACTED] |"),
+        ("| Password | Fake;x:fake1234 |", "| Password | [REDACTED] |"),
+        ("| Password | <b>Fake;x:fake1234</b> |", "| Password | <b>[REDACTED]</b> |"),
+        ("|Password|Falcon_Castle47|x|", "|Password|[REDACTED]|x|"),
+        # Part of the cell is already redacted
+        ("| Password | fakefake1234[GITHUB_PAT_REDACTED] |", "| Password | [REDACTED] |"),
         ('| Secret | s3_token="P@ss w0rd!" | x |', "| Secret | s3_token=[REDACTED] | x |"),
         # Code after a quoted value
         ("c['password'] = 'fakefakefake' if x else y", "c['password'] = [REDACTED] if x else y"),

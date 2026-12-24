@@ -168,14 +168,21 @@ def _secret_start(char: str, end: str = _VALUE_END) -> str:
     labels linear.
     """
     # f(user1), (RFC-7519) or <token-1>, and tuple[int32, ...] if the line ends there or the bracket
-    # closes later
+    # closes later. If it closes on a later line, a field such as "user: bob" on this one marks a
+    # password, except after "= ".
     closed = rf"[(\[{{<]{char}{{0,64}}[)\]}}>]"
-    unclosed = "|".join(
-        rf"\{start}{char}{{0,64}},(?=\s*?[\r\n]|[^\r\n]{{0,200}}(?:\{end_bracket}"
-        rf"|[,(\[{{][ \t]*\r?\n[^\{start}\{end_bracket}]{{0,400}}\{end_bracket}))"
-        for start, end_bracket in ("()", "[]", "{}", "<>")
+
+    def unclosed(not_a_password: str) -> str:
+        return "|".join(
+            rf"\{start}{char}{{0,64}},(?=\s*?[\r\n]|[^\r\n]{{0,200}}\{end_bracket}|{not_a_password}"
+            rf"[^\r\n]{{0,200}}[,(\[{{][ \t]*\r?\n[^\{start}\{end_bracket}]{{0,400}}\{end_bracket})"
+            for start, end_bracket in ("()", "[]", "{}", "<>")
+        )
+
+    no_field = r"(?![^\r\n]{0,200}\w:\s)"
+    bracketed_term = (
+        rf"(?:[\w.]*(?:{closed}|{unclosed(no_field)})|(?<==[ ])[\w.]*(?:{unclosed('')})){end}"
     )
-    bracketed_term = rf"[\w.]*(?:{closed}|{unclosed}){end}"
     return (
         rf"(?={_PLAIN}{{8}}|{_SIGN_AHEAD}(?!{_not_secret(end)})(?={char}{{8}})"
         rf"(?:{char}{{0,64}}?{_SYMBOL}|(?!{bracketed_term}){char}{{0,64}}?[0-9]))"
@@ -254,11 +261,10 @@ _ALGORITHM = (
 )
 _FILE = r"[\w.\-~/]{1,200}\.(?:key|pem|crt|cer|p8|p12|pfx|json|ya?ml|txt)"
 # The full stop may end a sentence.
-_ANY_NAME = (
-    rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}|{_ALGORITHM}|{_FILE}"
-    r"|process\.env\.\w+!|Uint8Array)(?:\.(?!\S))?"
+_NAME = (
+    rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}|(?:{_ALGORITHM}|{_FILE})(?:\.(?!\S))?"
+    rf"|process\.env\.\w+!|Uint8Array){_VALUE_END}"
 )
-_NAME = _ANY_NAME + _VALUE_END
 # Option<[u8; 32]> and [u8; 32]
 _TYPE = r"(?:[A-Z][A-Za-z]{2,20}<[^\r\n<>]{1,60}>(?:[\s,;)\]}>=]|\Z)|&?\[[iu][0-9]{1,3};)"
 # "client_secret", as in a list of fields
@@ -282,27 +288,33 @@ _KEY_SEPARATOR = (
 # "pwd" is also the working directory, as in "PWD=/home/user1".
 _NOT_A_PATH = rf"(?=\s*['\"]?{_SIGN_AHEAD}[^\s'\"`/\\]{{8}})"
 # A row of a Markdown table, with the label in one cell and the value in the next. A value in
-# backticks goes up to the closing one. A tag, or another field in the cell, ends any other value. A
-# cell such as "nvarchar(255)" is a type.
-_CELL_STOP = rf"(?:{_CLOSER}{{1,9}}{_NEXT_FIELD}|</)"
-_CELL_END = rf"(?:{_VALUE_END}|\|)"
-_CELL_CHAR = rf"(?:\\\||(?!{_CELL_STOP})[^\s|])"
+# backticks goes up to the closing one. Any other value ends at a tag, or at another field if it has
+# eight characters by then.
+_CELL_CHAR = r"(?:\\\||(?!</)[^\s|])"
 _BACKTICKED_CHAR = r"(?:\\\||[^\s|`])"
+_CELL_FIELD = rf"{_CLOSER}{{1,9}}{_NEXT_FIELD}"
+_CELL_END = rf"(?:{_VALUE_END}|\|)"
+# argon2id, nvarchar(255), [REDACTED] and token=[REDACTED]
+_NOT_IN_CELL = (
+    rf"(?:`?(?:{_NAME}|(?:{_ALGORITHM}|{_FILE}|[A-Za-z_.]+\([\w.,]*\)){_CELL_END})"
+    rf"|(?:[\w.\-]{{1,40}}[:=])?['\"`]?{_MARKER}['\"`]?(?:[ \t]*\||</|{_CELL_FIELD}))"
+)
 
 
-def _cell_value(char: str) -> str:
-    """Match a secret of ``char`` that has a letter, and a digit or a symbol."""
+def _cell_secret(char: str) -> str:
+    """Build a lookahead for a secret of ``char`` with a letter, and a digit or a symbol."""
     return (
         rf"(?={char}*[A-Za-z])(?={char}{{0,64}}?(?:{_SYMBOL}|[0-9]))"
-        rf"{_secret_start(char, _CELL_END)}{char}++"
+        rf"{_secret_start(char, _CELL_END)}"
     )
 
 
 _CELL_LINE = (
-    rf"({_CELL}[ \t]*(?:<\w{{1,10}}>)*+)(?![^\r\n|]*{_MARKER})"
-    rf"(?!`?(?:{_ANY_NAME}|[A-Za-z_.]+\([\w.,]*\)){_CELL_END})"
-    rf"(?:`{_cell_value(_BACKTICKED_CHAR)}`(?=[ \t]*\|)"
-    rf"|['\"`]?+{_cell_value(_CELL_CHAR)}(?=[ \t]*\||{_CELL_STOP}))"
+    rf"({_CELL}[ \t]*(?:<\w{{1,10}}>)*+)(?!{_NOT_IN_CELL})"
+    rf"(?:`{_cell_secret(_BACKTICKED_CHAR)}{_BACKTICKED_CHAR}++`(?=[ \t]*\|)"
+    rf"|['\"`]?+{_cell_secret(_CELL_CHAR)}"
+    rf"(?:(?:(?!{_CELL_FIELD}){_CELL_CHAR}){{8,}}+(?={_CELL_FIELD})"
+    rf"|{_CELL_CHAR}++(?=[ \t]*\||</)))"
     r"(?=[^\r\n]{0,400}\|[ \t]*\r?$)"
 )
 # With underscores on both sides, a label is Markdown and not a variable name.
