@@ -280,6 +280,9 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ),
         ("The bot token is 123456789:AAfake_fakeFAKEfakeFAKE", "The bot token is [REDACTED]"),
         ("API key is Winter2024#", "API key is [REDACTED]"),
+        ("password is -Xk9fake1234", "password is [REDACTED]"),
+        ("password is ?Fake1234", "password is [REDACTED]"),
+        ("mysql --password '-Xk9fake1234'", "mysql --password '[REDACTED]'"),
         ("password is Fake!pass$aa", "password is [REDACTED]"),
         ("password fakefake1234", "password [REDACTED]"),
         (

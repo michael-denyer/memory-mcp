@@ -394,14 +394,14 @@ _JOINED_NAME = (
     rf"[@*&]?(?=[A-Za-z_]|[0-9]{{1,4}}[.\-]){_NAME_PART}"
     rf"(?:(?:_{{1,2}}+|[.\-#$](?=[A-Za-z0-9])){_NAME_PART}){{1,9}}+{_GAP_END}"
 )
-# "token !=x", "token &&x" and "--password --verbose"
-_OPERATOR = r"(?:[=&?\-]|[!%^~*+]=)"
+# "token !=x", "token &&x" and "--password --verbose", but not "password is -x" or "password '-x'"
+_BEFORE_OPERATOR = rf"{_ANY_LABEL}[ \t]+(?:[=&?\-]|[!%^~*+]=)"
 # The first line is the search aid of _LABELLED_SECRET. The label starts a word, which "tiktoken"
 # does not.
 _GAP_SECRET = (
     r"((?=[aepst\u017fAEPST])(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
-    rf"(?:(?=(?i:pass))|(?!{_ANY_LABEL}{_GAP}{_JOINED_NAME})){_ANY_LABEL}{_GAP})"
-    rf"(?!{_OPERATOR}|{_DESCRIPTION}){_GAP_WORD}"
+    rf"(?!{_BEFORE_OPERATOR})(?:(?=(?i:pass))|(?!{_ANY_LABEL}{_GAP}{_JOINED_NAME}))"
+    rf"{_ANY_LABEL}{_GAP})(?!{_DESCRIPTION}){_GAP_WORD}"
 )
 # The value of an XML element goes up to the closing tag. ${user.home}/.ssh/key is a reference.
 _TAG_CHAR = r"[^\s<>]"
