@@ -412,9 +412,8 @@ _BEFORE_CODE = (
     r"|[A-Za-z_]\w*+[ \t]+=[ \t])"
 )
 # A label that starts a word, which "tiktoken" does not. The first part is the search aid of
-# _LABELLED_SECRET. In "Token nextToken2" the word is a name, so labels other than "password" need
-# "is", "was" or a long key after them, or have to be a flag or the scheme in an Authorization
-# header.
+# _LABELLED_SECRET. The rest tells "token is x", "--token x" and "Authorization: Token x" from code
+# such as "Token nextToken2".
 _LONG_KEY = r"(?=(?:[A-Za-z+/_\-]{0,64}[0-9]){3})[A-Za-z0-9+/_\-]{32}"
 _GAP_LABEL = (
     r"(?:(?=[aepst\u017fAEPST])(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
