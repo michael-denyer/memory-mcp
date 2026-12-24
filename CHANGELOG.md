@@ -8,11 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-- Redact secrets that were stored in plain text: OpenAI project, service account and admin keys
-  (`sk-proj-`, `sk-svcacct-`, `sk-service-`, `sk-admin-`), GitHub App tokens (`ghs_`, `ghu_`,
-  `ghr_`, including the longer JWT form of `ghs_`), passwords that contain symbols, and labelled
-  secrets in JSON or dict literals (`"password": "..."`). A labelled secret is now redacted to the
-  end of its value, where the part after a symbol or a space in quotes used to remain.
+- Redact more secrets before storage: OpenAI project, service account and admin keys (`sk-proj-`,
+  `sk-svcacct-`, `sk-service-`, `sk-admin-`), GitHub App tokens (`ghs_`, `ghu_`, `ghr_`, including
+  the longer JWT form of `ghs_`), labelled passwords with symbols such as `password: P@ssw0rd!2024`,
+  and labelled secrets in JSON or dict literals (`"password": "..."`). Redaction of a labelled
+  secret no longer stops at the first symbol, or at the first space inside quotes.
 
 ### Changed
 

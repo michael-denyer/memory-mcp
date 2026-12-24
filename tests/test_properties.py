@@ -1,9 +1,10 @@
 """Property tests for secret redaction and salience scoring."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
-from hypothesis import example, given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from memory_mcp.redaction import may_contain_secrets, redact_secrets
@@ -36,16 +37,20 @@ _BASE64URL = _ALNUM + "_-"
 # GitHub App installation tokens are either opaque or an app ID and a JWT.
 _installation_jwts = st.lists(
     st.text(alphabet=_BASE64URL, min_size=20, max_size=60), min_size=3, max_size=3
-).map(lambda parts: ("ghs_1234567_" + ".".join(parts), "[GITHUB_APP_TOKEN_REDACTED]"))
+).map(lambda parts: ("ghs_1234567_eyJ" + ".".join(parts), "[GITHUB_APP_TOKEN_REDACTED]"))
+
+# A random key always has a capital or a digit. A slug such as "sk-admin-panel-..." has neither.
+_scoped_openai_keys = (
+    st.sampled_from(["sk-proj-", "sk-svcacct-", "sk-service-", "sk-admin-"])
+    .flatmap(lambda prefix: _token("OPENAI_KEY", prefix, _BASE64URL, 20))
+    .filter(lambda planted: re.search("[A-Z0-9]", planted[0]))
+)
 
 # Each value is a token and the marker that must replace all of it.
 provider_tokens = st.one_of(
     _token("ANTHROPIC_KEY", "sk-ant-", _BASE64URL, 20),
     _token("OPENAI_KEY", "sk-", _ALNUM, 48),
-    _token("OPENAI_KEY", "sk-proj-", _BASE64URL, 20),
-    _token("OPENAI_KEY", "sk-svcacct-", _BASE64URL, 20),
-    _token("OPENAI_KEY", "sk-service-", _BASE64URL, 20),
-    _token("OPENAI_KEY", "sk-admin-", _BASE64URL, 20),
+    _scoped_openai_keys,
     _token("GITHUB_PAT", "github_pat_", _ALNUM + "_", 20),
     _token("GITHUB_PAT", "ghp_", _ALNUM, 36),
     _token("GITHUB_OAUTH", "gho_", _ALNUM, 36),
@@ -58,7 +63,17 @@ provider_tokens = st.one_of(
     _token("GCP_API_KEY", "AIza", _BASE64URL, 35, 35),
 )
 
-passwords = st.text(alphabet=_ALNUM + "_-./+!@#%^", min_size=8, max_size=40)
+# The second kind has more symbols. Its first and last characters keep it from reading as a variable
+# or as the punctuation around a value.
+passwords = st.one_of(
+    st.text(alphabet=_ALNUM + "_-./+!@#%^", min_size=8, max_size=40),
+    st.builds(
+        "{}{}{}".format,
+        st.sampled_from(_UPPER_DIGITS),
+        st.text(alphabet=_ALNUM + "_-./+!@#%^$*~?&;,|(){}[]", min_size=6, max_size=38),
+        st.sampled_from("0123456789"),
+    ),
+).filter(lambda password: redact_secrets(password) == password)
 
 # Assemble the key labels at runtime so secret scanners ignore them.
 _DASHES = "-" * 5
@@ -108,7 +123,9 @@ def test_redaction_removes_planted_provider_token(
     prefix: str, planted: tuple[str, str], suffix: str
 ) -> None:
     token, _ = planted
-    assert token not in redact_secrets(f"{prefix} {token} {suffix}")
+    tail = token[-12:]
+    assume(tail not in prefix + suffix)
+    assert tail not in redact_secrets(f"{prefix} {token} {suffix}")
 
 
 @given(password=passwords)

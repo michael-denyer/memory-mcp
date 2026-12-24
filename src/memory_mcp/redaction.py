@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import re
 
-# Token shapes shared by detection and redaction. The left boundary keeps out slugs such as
-# "task-proj-..." and "highs_and_lows_...".
-_OPENAI_SCOPED_KEY = r"(?<![A-Za-z0-9])sk-(?:proj|svcacct|service|admin)-[A-Za-z0-9_-]{20,}"
-# User, installation and refresh tokens. An installation token can be a JWT, which has dots.
-_GITHUB_APP_TOKEN = r"(?<![A-Za-z0-9])gh[usr]_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]"
+# Token shapes shared by detection and redaction. A slug such as "task-proj-..." is kept out by the
+# left boundary, which allows for "\n", "%3D" or a terminal colour code just before a real key, and
+# one such as "sk-admin-..." by the need for a capital or a digit.
+_OPENAI_SCOPED_KEY = (
+    r"(?-i:(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2})|(?<=[\[0-9]m))"
+    r"sk-(?:proj|svcacct|service|admin)-(?=[a-z_-]{0,64}[A-Z0-9])[A-Za-z0-9_-]{20,})"
+)
+# User, installation and refresh tokens. The longer form is an app ID and a JWT.
+_GITHUB_APP_TOKEN = (
+    r"gh[usr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]+_eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,2})"
+)
 
 _LABEL = r"(?i:password|passwd|secret|token|api[_-]?key|auth[_-]?token|private[_-]?key)"
-_SEPARATOR = r"['\"]?\s*[:=]"  # JSON and dict literals quote the label
+# JSON and dict literals quote the label, and JSON inside a string escapes that quote.
+_SEPARATOR = r"(?:\\?['\"])?\s*[:=]"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
@@ -56,27 +63,40 @@ def may_contain_secrets(text: str) -> bool:
 
 
 _PLAIN = r"[A-Za-z0-9_\-./+]"
-_QUOTE = r"['\"`]"
+_SYMBOL = r"[!@#$%^~]"
+_QUOTE = r"\\?['\"`]"
 
-# Closing punctuation belongs to a bare value unless the value ends there or another key follows,
-# as in "password=...&user=bob". A bare value also stops at the next label.
-_CLOSER = r"[,;&)\]}'\"`]"
-_BARE_CHAR = (
-    rf"(?:(?!{_CLOSER}|{_LABEL}{_SEPARATOR}\s)\S"
-    rf"|{_CLOSER}(?!{_CLOSER}{{0,8}}(?:\s|\Z|[\w-]{{1,40}}{_SEPARATOR})))"
+# Where a bare value stops short of the next whitespace: at closing punctuation before whitespace or
+# another field, at an escaped newline before another field, at a label or "Bearer" that has a
+# secret of its own, and at a closing tag.
+_CLOSER = r"[,;&|)\]}'\"`]"
+_NEXT_FIELD = (
+    rf"(?:(?:[\w.\-]{{1,40}}|[A-Z]\w{{0,20}}(?: \w{{1,20}}){{1,3}}){_SEPARATOR}|(?i:bearer)\s)"
 )
+_VALUE_STOP = (
+    rf"(?:{_CLOSER}{{1,9}}(?:\s|\Z|{_NEXT_FIELD})|(?:\\[nrt]){{1,4}}{_NEXT_FIELD}"
+    rf"|{_LABEL}{_SEPARATOR}(?:\s|{_QUOTE})|(?i:bearer)\s|</[A-Za-z])"
+)
+_BARE_CHAR = rf"(?:(?!{_VALUE_STOP})\S)"
 _BRACKETED = r"\([^\s()]*\)|\[[^\s\[\]]*\]"
-_CODE_SUFFIX = r"\(\)|[(\[]['\"][^'\"\s]*['\"][)\],]"  # get_token() or os.environ["TOKEN"]
 
-_VALUE_END = rf"(?:{_CLOSER}|\s|\Z)"
+_VALUE_END = rf"(?:[\\'\"`]|\s|\Z|{_VALUE_STOP})"
+# get_token() or os.environ["TOKEN"]
+_CODE_SUFFIX = rf"(?:\(\)|[(\[]['\"][^'\"\s]*['\"][)\],])(?:{_VALUE_END}|[.(\[])"
+
 _NOT_SECRET = (
-    r"=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"  # comparison, home path, URL
+    r"(?<==)=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"  # comparison, home path, URL
+    r"|!?\[[^\[\]\r\n]{0,80}\]\("  # Markdown link or image
     # Already redacted here, by a provider pattern, or as the password in "://user:password@host"
     rf"|\[REDACTED\]|\[[A-Z_]+_REDACTED\](?:{_VALUE_END}|@)"
-    r"|(?::?//)?[^:\s'\"]{0,64}:\[REDACTED\]@"
+    r"|(?::?//)?[^:\s'\",;&|]{0,64}:\[REDACTED\]@"
     r"|\$\([\w./\-]+\s"  # $(command with arguments)
-    # $NAME, ${NAME}, $(command), %(name)s and {name!r}
-    r"|(?:\$(?:[A-Z0-9_]+|[a-z_]+)|[$%][({]+[\w.:\-]+[)}]+s?|\{+[\w.]+![rsa]\}+)"
+    r"|[A-Za-z_][\w.]*[(\[]['\"]"  # get("name") or settings["name"]
+    # $name, $NAME, $this->name, $env:NAME, $_POST["name"]
+    r"|\$(?:[A-Z0-9_]+|[a-z_]+)(?:(?:->|[.:])[A-Za-z_]+)*"
+    rf"(?:{_VALUE_END}|\(\)|[(\[]['\"])"
+    # ${NAME}, $(command), %(name)s, {name!r}, %NAME%, 1,000,000, $0.15 and u64::MAX
+    r"|(?:[$%][({]+[\w.:\-]+[)}]+s?|\{+[\w.]+![rsa]\}+|%\w+%|\$?\d[\d,.]*|\w+(?:::\w+)+)"
     rf"{_VALUE_END}"
 )
 
@@ -85,30 +105,46 @@ def _secret_start(char: str) -> str:
     """Build a lookahead for a value that reads as a secret.
 
     That is eight plain characters, or eight of any kind with a password symbol or a digit among
-    them. Each search repeats ``char``, which cannot leave the value, so nothing in a neighbouring
-    field affects the result. The bound keeps a long line of labels linear.
+    them. Each search repeats ``char``, which cannot leave the value. The bound keeps a long line of
+    labels linear.
     """
     # f(user1), tuple[int32, ...], (RFC-7519) or <token-1>
     bracketed_term = rf"[\w.]*[(\[{{<]{char}{{0,64}}[)\]}}>,]{_VALUE_END}"
     return (
         rf"(?={_PLAIN}{{8}}|(?!{_NOT_SECRET})(?={char}{{8}})"
-        rf"(?:{char}{{0,64}}?[!@#$%^~]|(?!{bracketed_term}){char}{{0,64}}?[0-9]))"
+        rf"(?:{char}{{0,64}}?{_SYMBOL}|(?!{bracketed_term}){char}{{0,64}}?[0-9]))"
     )
 
 
 def _quoted_rest(group: int) -> str:
-    """Match up to the closing quote that pairs with the opening quote in ``group``."""
-    return rf"(?:\\.|(?!\{group})[^\\\r\n])*\{group}"
+    """Match up to the closing quote that pairs with the opening quote in ``group``.
+
+    A quote that opens the value of another label is not a closing quote.
+    """
+    return (
+        rf"(?:(?!\{group}|{_LABEL}{_SEPARATOR}\s*\{group})(?:\\.|[^\\\r\n]))*+"
+        rf"\{group}"
+    )
 
 
 # Groups in _LABELLED_SECRET: 1 is the label, 2 a quote that closes, 3 a quote that never closes.
+# The repeats are possessive because backtracking state would take over 200 bytes per character.
 _QUOTED_CHAR = r"(?:(?!\2)\S)"
-_QUOTED_VALUE = rf"({_QUOTE}){_secret_start(_QUOTED_CHAR)}{_quoted_rest(2)}"
+_QUOTED_VALUE = (
+    rf"({_QUOTE})(?:{_secret_start(_QUOTED_CHAR)}"
+    # A symbol inside the first word also marks a secret that contains spaces
+    rf"|(?!{_NOT_SECRET})(?={_QUOTED_CHAR}{{0,64}}?\w{_SYMBOL}\w)(?=(?:(?!\2)[^\r\n]){{8}}))"
+    rf"{_quoted_rest(2)}"
+)
+_TAIL = rf"(?:{_BRACKETED}|{_BARE_CHAR})"
 _BARE_VALUE = (
     rf"(?:({_QUOTE})(?!{_quoted_rest(3)}))?(?!{_QUOTE}){_secret_start(_BARE_CHAR)}"
-    rf"(?:{_PLAIN}{{8,}}(?={_CODE_SUFFIX})|(?:{_BRACKETED}|{_BARE_CHAR})+)"
+    rf"(?:{_PLAIN}{{8,}}+(?:(?={_CODE_SUFFIX})|{_TAIL}*+)|{_TAIL}++)"
 )
-_LABELLED_SECRET = rf"({_LABEL}{_SEPARATOR}\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
+# After a quoted label, a bare value is a variable name.
+_LABELLED_SECRET = (
+    rf"({_LABEL}(?:\\?['\"]\s*[:=]\s*(?={_QUOTE})|\s*[:=]\s*))(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
+)
 
 # Redaction patterns: (compiled_regex, replacement)
 # Compiled at import time so concurrent writers share an immutable tuple.
@@ -143,10 +179,10 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"\bxox[baprs]-[A-Za-z0-9-]{10,}", 0, "[SLACK_TOKEN_REDACTED]"),
         (r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])", 0, "[GCP_API_KEY_REDACTED]"),
         (r"AKIA[0-9A-Z]{16}", re.IGNORECASE, "[AWS_KEY_REDACTED]"),
-        # A plain URL password goes first, so "x-access-token:...@github.com" keeps its host. The
-        # character sets are narrow so that a match cannot run into another field.
+        # A URL password goes first, so "x-access-token:...@github.com" keeps its host. Neither the
+        # user nor the password may contain a character that could start another field.
         (
-            r"(://[\w.%+\-]+:)[\w.~%+\-]+(?=@[\w.\-]+(?:[:/?#\s'\"`)\],]|\Z))",
+            r"(://[\w.%+\-]+:)[^\s@/:'\"`,;&|=()\[\]\\]+(?=@[\w.\-]+(?:[:/?#\s'\"`)\],;|\\]|\Z))",
             0,
             r"\1[REDACTED]",
         ),

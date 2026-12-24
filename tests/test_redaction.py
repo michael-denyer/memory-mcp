@@ -1,5 +1,7 @@
 """Tests for the secret shapes that redaction must catch and the ordinary text it must keep."""
 
+import tracemalloc
+
 import pytest
 
 from memory_mcp.redaction import may_contain_secrets, redact_secrets
@@ -33,6 +35,13 @@ def test_bare_token_is_replaced_by_its_marker(token, marker):
     assert may_contain_secrets(token) is True
 
 
+@pytest.mark.parametrize("before", ["\x1b[32m", r"key is\n", "key%3D"], ids=repr)
+@pytest.mark.parametrize(("token", "marker"), TOKENS, ids=[token[:9] for token, _ in TOKENS])
+def test_token_is_found_after_an_escape_sequence(before, token, marker):
+    assert redact_secrets(before + token) == before + marker
+    assert may_contain_secrets(before + token) is True
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -42,6 +51,8 @@ def test_bare_token_is_replaced_by_its_marker(token, marker):
         ("password: $ecret!Pass9", "password: [REDACTED]"),
         ("password: Pa(ss)w0rd12", "password: [REDACTED]"),
         ("password: P@ss&w0rd,20;24", "password: [REDACTED]"),
+        ("password: $ecret;Pass9!", "password: [REDACTED]"),
+        ("password: =P@ssw0rd!2024", "password: [REDACTED]"),
         (
             "password is set\npassword=P@ssw0rd!2024\nnext",
             "password is set\npassword=[REDACTED]\nnext",
@@ -49,8 +60,11 @@ def test_bare_token_is_replaced_by_its_marker(token, marker):
         # A symbol after the first eight characters
         ("password: Abcdefgh12!tail@more", "password: [REDACTED]"),
         ("password: Abcdefgh12&tail", "password: [REDACTED]"),
+        ("password: Passw0rd()!xyz99", "password: [REDACTED]"),
         # A value stops at the next label, so the secret after it is caught too
         ("token=ab$-password: fakefake1234", "token=ab$-password: [REDACTED]"),
+        # A label word inside a value does not cut it
+        ("password: MySuperSecret= used", "password: [REDACTED] used"),
         # Quoted values run to the closing quote
         ("password='P@ssw0rd!2024'", "password=[REDACTED]"),
         ('password="Abcdefgh12 tail words"', "password=[REDACTED]"),
@@ -64,6 +78,11 @@ def test_bare_token_is_replaced_by_its_marker(token, marker):
         ),
         ("{'api_key': 'fakefake1234'}", "{'api_key': [REDACTED]}"),
         ('{"token":"fakefake1234","user":"bob"}', '{"token":[REDACTED],"user":"bob"}'),
+        ('{"password": "P@ss word 2024!"}', '{"password": [REDACTED]}'),
+        (
+            r"{\"password\": \"P@ssw0rd!2024\", \"user\": \"bob\"}",
+            r"{\"password\": [REDACTED], \"user\": \"bob\"}",
+        ),
     ],
 )
 def test_labelled_secret_is_redacted_whole(text, expected):
@@ -104,11 +123,57 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
             '{"url":"https://localhost:8080","password":"P@ssw0rd!2024"}',
             '{"url":"https://localhost:8080","password":[REDACTED]}',
         ),
-        ("password=P@ssw0rd!2024|db://admin:s3cr3t@host/app", "password=[REDACTED]"),
+        (
+            "password=P@ssw0rd!2024|db://admin:s3cr3t@host/app",
+            "password=[REDACTED]|db://admin:[REDACTED]@host/app",
+        ),
+        (
+            "password=P@ssw0rd!2024,user:[REDACTED]@host",
+            "password=[REDACTED],user:[REDACTED]@host",
+        ),
         ("https://token:P@ssw0rd!2024@host/app", "https://token:[REDACTED]"),
         # A provider token inside a longer value
         (f"password: P@ss!{_GITHUB_PAT}", "password: [REDACTED]"),
         (f"password: {_GITHUB_PAT}!tail9", "password: [REDACTED]"),
+        (
+            f"{_GITHUB_PAT.replace('ghp', 'ghs')}.client_secret=fakefake1234",
+            "[GITHUB_APP_TOKEN_REDACTED].client_secret=[REDACTED]",
+        ),
+        # An unbalanced quote must not take the opening quote of the next value
+        (
+            'password="Fake1234 api_key="fakefake1234"',
+            "password=[REDACTED] api_key=[REDACTED]",
+        ),
+        (
+            r"password='C:\Users\svc1\' token='fakefake1234'",
+            "password=[REDACTED]' token=[REDACTED]",
+        ),
+        (
+            'secret: "abc12345, password: "fakefake1234"',
+            "secret: [REDACTED], password: [REDACTED]",
+        ),
+        # A value must not take the word that introduces a bearer token
+        (
+            "token=fakefake1234|Bearer fakefakefakefakefakefake",
+            "token=[REDACTED]|Bearer [REDACTED]",
+        ),
+        (
+            r"client_secret=fakefake1234\nBearer fakefakefakefakefakefake",
+            r"client_secret=[REDACTED]\nBearer [REDACTED]",
+        ),
+        # A second labelled value with no whitespace in front of it
+        (
+            'token=fakefake1234>secret="fakefake5678"',
+            "token=[REDACTED]secret=[REDACTED]",
+        ),
+        (
+            "password=P@ssw0rd!2024*token='fakefake5678'",
+            "password=[REDACTED]token=[REDACTED]",
+        ),
+        (
+            "token=fakefake1234<br>Bearer fakefakefakefakefakefake",
+            "token=[REDACTED]Bearer [REDACTED]",
+        ),
     ],
 )
 def test_neighbouring_text_does_not_shield_a_secret(text, expected):
@@ -130,10 +195,25 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
             "clone https://x-access-token:fakefake1234@github.com/org/repo",
             "clone https://x-access-token:[REDACTED]@github.com/org/repo",
         ),
-        (
-            f"clone https://x-access-token:{_GITHUB_PAT}@github.com/org/repo",
-            "clone https://x-access-token:[REDACTED]@github.com/org/repo",
+        *(
+            (
+                f"clone https://x-access-token:{password}@github.com/org/repo",
+                "clone https://x-access-token:[REDACTED]@github.com/org/repo",
+            )
+            for password in (_GITHUB_PAT, "$GITHUB_TOKEN", "${GITHUB_TOKEN}", "{token}", "<token>")
         ),
+        (
+            "Password=fakefake1234;Initial Catalog=Sales",
+            "Password=[REDACTED];Initial Catalog=Sales",
+        ),
+        (
+            "password=fakefake1234;spring.datasource.url=jdbc:db://host/app",
+            "password=[REDACTED];spring.datasource.url=jdbc:db://host/app",
+        ),
+        ("api_key=fakefake1234|status=200|user=bob", "api_key=[REDACTED]|status=200|user=bob"),
+        (r"password=fakefake1234\nuser=bob", r"password=[REDACTED]\nuser=bob"),
+        ("<td>token=fakefake1234</td><td>ok</td>", "<td>token=[REDACTED]</td><td>ok</td>"),
+        ("token: EventLoopToken = x", "token: [REDACTED] = x"),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):
@@ -168,13 +248,39 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "token: <your-token>",
         "private_key: ~/.ssh/id_ed25519",
         "api_key: https://example.com/v1/keys",
-        # Slugs that contain a token prefix
+        "$password = $this->password;",
+        "$token = $request->input('token');",
+        "$password = $_POST['password'];",
+        "$token = $env:GITHUB_TOKEN",
+        "password = $config.password",
+        "password=%DB_PASSWORD%",
+        '{"client_secret": client_secret,}',
+        'token = re.sub("([.,!?()])", r" \\1", token)',
+        # Numbers, paths and Markdown
+        "cost per token: $0.000015",
+        "max_token: 1,000,000",
+        "token: u64::MAX",
+        "Store the token:\n\n![diagram](img.png)",
+        # Slugs and file names that contain a token prefix
         "sk-learn-compatible-estimators",
+        "sk-admin-panel-access-control-settings",
         "task-proj-rename-the-billing-module",
         "risk-admin-dashboard-access-review",
         "disk-service-account-cleanup-notes",
         "highs_and_lows_over_the_last_thirty_days_report",
+        "ghr_v0.16.2_linux_amd64.tar.gz.sha256sum-file",
     ],
 )
 def test_ordinary_text_is_unchanged(text):
     assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize("text", ["password=" + "x" * 2**20, 'password="' + "x" * 2**20 + '"'])
+def test_a_long_value_does_not_multiply_memory(text):
+    tracemalloc.start()
+    try:
+        assert redact_secrets(text) == "password=[REDACTED]"
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 10 * len(text)
