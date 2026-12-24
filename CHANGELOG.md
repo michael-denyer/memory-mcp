@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its label.
 - Redact the whole of an unquoted value on a `NAME=value` or `NAME: value` line, even when it
   contains `&`, `)` or `=`, as a Django key can.
+- Redact a quoted secret after a label with a type, such as `password: str = "..."` or
+  `const apiKey: string = "..."`.
 - Redact a quoted passphrase of four or more plain words.
 - Redact a quoted password that ends in a label word and a separator, such as
   `password="...token:"`.

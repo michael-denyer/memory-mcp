@@ -34,6 +34,11 @@ _MARKDOWN = rf"(?:(?:{_MARKUP})?\s*:{_MARKUP}(?=\s)|(?!_+\s*[:=]){_MARKUP}\s*[:=
 # is more often the end of a variable name than Markdown, so "token_:" belongs here too.
 _ASSIGNMENT = rf"(?:(?:{_LABEL_QUOTE}|{_MARKUP})?\s*(?::=|=>)|_{{1,4}}\s*[:=])"
 _SEPARATOR = rf"(?:{_ASSIGNMENT}|{_MARKDOWN}|{_PLAIN_SEPARATOR})"
+# password: str = and var password string =
+_TYPED = (
+    r"(?:\s*:\s*|[ \t]+)(?:Optional\[)?(?:str|bytes|[sS]tring|SecretStr|&(?:'static )?str)\]?"
+    r"(?:\s*\|\s*(?:None|null|undefined))?\s*=(?!=)"
+)
 # config['password'] = and [password] =>
 _SUBSCRIPT = rf"(?:{_LABEL_QUOTE})?\]\s*=(?!=)"
 # define('password', and os.Setenv("DB_PASSWORD",
@@ -44,7 +49,7 @@ _CELL = rf"\|[ \t]*[*_`]{{0,4}}[\w \-]{{0,30}}?{_ANY_LABEL}[*_`:]{{0,5}}[ \t]*\|
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
     # Credential keywords
-    rf"{_ANY_LABEL}(?:{_SEPARATOR}|{_SUBSCRIPT})",
+    rf"{_ANY_LABEL}(?:{_SEPARATOR}|{_TYPED}|{_SUBSCRIPT})",
     _PWD + _SEPARATOR,
     _ARGUMENT,
     _CELL,
@@ -236,7 +241,8 @@ _ENV_LINE = (
 # The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
 # the start of the value, which catches a short secret with no space before it.
 _LABELLED_SECRET = (
-    rf"((?:{_UNDERSCORED}{_NOT_PROSE}|{_LABEL}(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}"
+    rf"((?:{_UNDERSCORED}{_NOT_PROSE}|{_ANY_LABEL}{_TYPED}(?=\s*['\"]{_SIGN_AHEAD})"
+    rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER})(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}"
     rf"|{_MARKDOWN}{_NOT_PROSE}|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])"
     rf"|{_KEY_LABEL}{_KEY_SEPARATOR}|{_PWD}{_KEY_SEPARATOR}{_NOT_A_PATH}"
     rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}|(?!\s*{_FIELD_NAME})(?=\s*['\"]))"

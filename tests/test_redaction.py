@@ -178,6 +178,13 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         # A quoted passphrase of plain words
         ("'password' => 'correct horse battery staple'", "'password' => [REDACTED]"),
         ('Passphrase: "correct horse battery staple"', "Passphrase: [REDACTED]"),
+        # A type between the label and the value, as in Python, TypeScript, Rust and Go
+        ("password: str = 'fakefake1234'", "password: str = [REDACTED]"),
+        ('SECRET_KEY: str | None = "fakefake1234"', "SECRET_KEY: str | None = [REDACTED]"),
+        ('password: Optional[str] = "P@ssw0rd!"', "password: Optional[str] = [REDACTED]"),
+        ('const apiKey: string = "fakefake1234";', "const apiKey: string = [REDACTED];"),
+        ('const TOKEN: &str = "fakefake1234";', "const TOKEN: &str = [REDACTED];"),
+        ('var password string = "fakefake1234"', "var password string = [REDACTED]"),
         # Subscripts, and the output of print_r
         ("$config['api_key'] = 'fakefake1234';", "$config['api_key'] = [REDACTED];"),
         ('os.environ["SECRET_KEY"] = "fakefake1234"', 'os.environ["SECRET_KEY"] = [REDACTED]'),
@@ -510,6 +517,8 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "access_key: @access_key",
         "passphrase: @passphrase",
         "secret_key: Optional[str] = None",
+        'token: str = "client_secret"',
+        "password: str = settings.password_2",
         "secret_key = random_alphanumeric(40)",
         "secret_key = key[32:]",
         'SECRET_KEY = os.environ["DJANGO_SECRET_KEY_2"]',
