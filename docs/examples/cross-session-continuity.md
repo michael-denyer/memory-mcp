@@ -74,8 +74,8 @@ Claude: [calls recall("JWT implementation", mode="precision")]
 # Broader exploration (for research)
 Claude: [calls recall("authentication approaches", mode="exploratory")]
 
-# Search across types with fallback
-Claude: [calls recall_with_fallback("auth token")]
+# Search one type of memory
+Claude: [calls recall("auth token", memory_type="pattern")]
 ```
 
 ## Linking Related Decisions
@@ -85,8 +85,8 @@ Use the knowledge graph to connect related memories:
 ```text
 You: "Link the JWT algorithm decision to the token expiry decision"
 
-Claude: [calls link_memories(from_id=5, to_id=6, relation="related_to",
-         metadata="Both part of auth system design")]
+Claude: [calls link_memories(from_memory_id=5, to_memory_id=6,
+         relation_type="relates_to")]
 
 → Created relationship between #5 and #6
 
@@ -97,20 +97,19 @@ Claude: [calls get_related_memories(memory_id=5, direction="both")]
 → Shows #6 (token expiry) and any other linked memories
 ```
 
-## Updating Confidence Over Time
+## Keeping Memories Current
 
-If you discover a memory is outdated or confirmed correct:
+When a recalled memory helps, or turns out to be outdated:
 
 ```text
-You: "The 15-minute token expiry is working well, strengthen that memory"
+You: "That note on the 15-minute token expiry was what I needed"
 
-Claude: [calls strengthen_trust(memory_id=6, amount=0.1,
-         reason="Confirmed working in production")]
+Claude: [calls mark_memory_used(memory_id=6, feedback="helpful")]
 
-You: "Actually, we changed to RS384 - weaken the RS256 memory"
+You: "Actually, we changed to RS384 - update the RS256 memory"
 
-Claude: [calls weaken_trust(memory_id=5, amount=0.2,
-         reason="Algorithm changed to RS384")]
+Claude: [calls update_memory(memory_id=5,
+         content="Auth decision: Using JWT with RS384 algorithm.")]
 ```
 
 ## Tips
@@ -118,6 +117,6 @@ Claude: [calls weaken_trust(memory_id=5, amount=0.2,
 - **Store decisions with reasoning**: Include the "why" not just the "what"
 - **Tag related decisions**: Use consistent tags like `auth`, `decision`, `api`
 - **Link related memories**: Use knowledge graph for decision chains
-- **Update trust**: Strengthen confirmed info, weaken outdated info
+- **Keep memories current**: Mark the ones that help, update the ones that go stale
 - **Store gotchas**: "This doesn't work because..." saves future debugging
 - **Use precision mode**: When implementing, use high-confidence results only
