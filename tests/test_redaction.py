@@ -587,7 +587,7 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "Private key: id_ed25519",
         "Private key: /etc/nginx/ssl/site1.key",
         "| password | argon2id | memory 64MB |",
-        "|Password|somewords|db1|",
+        "|Password|required|db1|",
         "cat f | grep token | sha256sum |\n  cut -c1-8",
         # Messages
         '"token": "invalid token please try again"',
@@ -617,7 +617,7 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "ids[token] = vocab_2[token]",
         "config['password'] = $_POST['password'];",
         'if config["password"] == other["password"]:',
-        "pwd = 'fixturedir'",
+        '"pwd": "required"',
         'params["token"] = "oauth2_token"',
         "[password] => user_2.password",
         "| Secret key | `S3_SECRET_KEY_2` | settings.s3_key |",

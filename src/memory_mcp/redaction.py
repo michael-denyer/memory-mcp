@@ -245,8 +245,7 @@ _TYPE = r"(?:[A-Z][A-Za-z]{2,20}<[^\r\n<>]{1,60}>|&?\[[iu][0-9]{1,3};)"
 # "client_secret", as in a list of fields
 _FIELD_NAME = rf"{_QUOTE}(?:\w{{0,60}}_)?{_ANY_LABEL}(?:_?[Ii][Dd])?{_QUOTE}"
 _ADDRESS = rf"{_QUOTE}?(?:arn:|<https?:)"
-# A value on the next line is indented under "key:" or in quotes. In "SECRET_KEY=" at the end of a
-# line, or "secret_key:" before "db_port: 5432", the key has no value.
+# "SECRET_KEY=" before "DB_PORT=5432", or "secret_key:" before "db_port: 5432", has no value.
 _NOT_EMPTY = (
     r"(?!(?<=[=>])[ \t]*\r?\n\s*[^\s'\"`]"
     r"|[ \t]*\r?\n\s*[\w.\-]{1,40}[ \t]*(?::(?!\S)|[:=][ \t]*[^\s=]))"
@@ -259,9 +258,9 @@ _KEY_SEPARATOR = (
     rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}"
     rf"|{_MARKDOWN}{_NOT_EMPTY}{_NOT_PROSE})"
 )
-# "pwd" is also the working directory, so a value with a slash is a path.
+# "pwd" is also the working directory, as in "PWD=/home/user1".
 _NOT_A_PATH = rf"(?=\s*['\"]?{_SIGN_AHEAD}[^\s'\"`/\\]{{8}})"
-# A table row: a label, a cell of one word that has a letter, and a "|" at the end of the line
+# A row of a Markdown table, with the label in one cell and the value in the next
 _CELL_CHAR = r"(?:\\\||[^\s|])"
 _CELL_LINE = (
     rf"({_CELL}[ \t]*)(?!`?{_NAME})(?={_CELL_CHAR}*[A-Za-z])"
