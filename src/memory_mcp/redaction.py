@@ -233,7 +233,7 @@ _NOT_A_PATH = rf"(?=\s*['\"]?{_SIGN_AHEAD}[^\s'\"`/\\]{{8}})"
 # The rest of a table row: a value of one word with a letter, then a "|" at the end of the line
 _CELL_VALUE = (
     rf"(?![ \t]*`?(?:{_CODE}|{_NAME}))(?=[ \t]*[^\s|]*[A-Za-z])"
-    rf"(?=[ \t]*{_SIGN_AHEAD}[^\s|]+[ \t]*\|(?:[^\r\n]{{0,400}}\|)?[ \t]*(?m:$))"
+    rf"(?=[ \t]*{_SIGN_AHEAD}[^\s|]+[ \t]*\|(?:[^\r\n]{{0,400}}\|)?[ \t]*\r?(?m:$))"
 )
 # With underscores on both sides, a label is Markdown and not a variable name.
 _UNDERSCORED = rf"(?<![A-Za-z0-9_])_{{1,4}}{_ANY_LABEL}_{{1,4}}\s*[:=]"
@@ -242,11 +242,12 @@ _UNDERSCORED = rf"(?<![A-Za-z0-9_])_{{1,4}}{_ANY_LABEL}_{{1,4}}\s*[:=]"
 _ENV_LINE = (
     rf"^([ \t]*(?:export[ \t]+|-[ \t]+)?(?=[A-Z0-9_]+[ \t]*[:=])\w{{0,60}}?{_ANY_LABEL}"
     r"[ \t]*[:=][ \t]*)=?"
-    rf"(?!{_CODE}|(?<=\s){_NAME}|{_NOT_SECRET}){_SIGN_AHEAD}[\w\-./+!@#$%^~&*()=]{{8,}}(?=[ \t]*$)"
+    rf"(?!{_CODE}|(?<=\s){_NAME}|{_NOT_SECRET}){_SIGN_AHEAD}"
+    r"[\w\-./+!@#$%^~&*()=]{8,}(?=[ \t]*\r?$)"
 )
-# The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
-# the start of the value, which catches a short secret with no space before it. The first line names
-# every character that a form can start with, which makes ordinary text about three times faster.
+# After _LABEL, the last two forms are tried even where an operator matched. They read the end of
+# "=>" or ":=" as the start of the value, which catches a short secret with no space before it. The
+# first line has every character that a form can start with, which makes the search much faster.
 _LABELLED_SECRET = (
     r"(?=[_|adepstADEPST])"
     rf"((?:{_UNDERSCORED}{_NOT_PROSE}|{_ANY_LABEL}{_TYPED}(?=\s*['\"]{_SIGN_AHEAD})"

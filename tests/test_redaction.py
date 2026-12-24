@@ -182,6 +182,8 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("SECRET_KEY==fake1^(ab*)cd", "SECRET_KEY=[REDACTED]"),
         ("  SECRET_KEY: fake1&ab=cd)ef=#(gh)", "  SECRET_KEY: [REDACTED]"),
         ("export DB_PASSWORD=fake1&ab=cd)ef", "export DB_PASSWORD=[REDACTED]"),
+        ("SECRET_KEY=fake1&ab=cd)ef\r\nDEBUG=1\r\n", "SECRET_KEY=[REDACTED]\r\nDEBUG=1\r\n"),
+        ("| password | fakefake1234 |\r\n| x |", "| password | [REDACTED] |\r\n| x |"),
         # A quoted passphrase of plain words
         ("'password' => 'correct horse battery staple'", "'password' => [REDACTED]"),
         ('Passphrase: "correct horse battery staple"', "Passphrase: [REDACTED]"),
