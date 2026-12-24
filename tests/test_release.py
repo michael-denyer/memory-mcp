@@ -2,13 +2,17 @@
 
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
+from coverage import Coverage
+from coverage.results import should_fail_under
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = runpy.run_path(str(ROOT / "scripts/release.py"))
@@ -58,6 +62,15 @@ def test_disagreeing_manifest_blocks_publish(files, name, nested):
         RELEASE["validate"](files)
 
 
+def test_stale_skill_version_blocks_publish(files):
+    name = "skills/memory-mcp/SKILL.md"
+    text = (ROOT / name).read_text()
+    files[name] = re.sub(r'^version: ".*"$', 'version: "0.0.1"', text, count=1, flags=re.M)
+    assert files[name] != text
+    with pytest.raises(ValueError, match="does not match"):
+        RELEASE["validate"](files)
+
+
 def test_bad_archive_fails_before_extraction(tmp_path):
     def stub(name, body):
         path = tmp_path / name
@@ -101,6 +114,31 @@ def test_ci_workflow_preserves_required_check_names_and_locked_sync():
     assert "uv sync --frozen" not in ci
     assert "uv sync --locked --group dev" in ci
     assert "uv sync --locked --only-group dev" in ci
+
+
+def test_ci_covers_the_python_version_the_docker_image_ships():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    version = re.search(r"^FROM python:(\d+\.\d+)-", dockerfile, re.M)[1]
+    assert version in json.loads(re.search(r"python-version: (\[.*\])", ci)[1])
+    assert f"Programming Language :: Python :: {version}" in project["classifiers"]
+
+
+def test_a_later_push_to_main_does_not_cancel_ci():
+    # The publish gate needs a successful CI run on the exact commit that is tagged.
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "github.event_name == 'push' && github.sha || github.ref" in ci
+    assert "cancel-in-progress: ${{ github.event_name != 'push' }}" in ci
+
+
+def test_coverage_just_below_the_floor_fails_ci():
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    floor = float(re.search(r"--cov-fail-under=(\d+)", ci)[1])
+    config = Coverage(data_file=None, config_file=str(ROOT / "pyproject.toml"))
+    precision = config.get_option("report:precision")
+    assert should_fail_under(floor - 0.4, floor, precision)
+    assert not should_fail_under(floor, floor, precision)
 
 
 def test_publish_workflow_separates_build_and_attest_with_pinned_build_constraints():

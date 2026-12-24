@@ -5,7 +5,7 @@ description: >
   recall (0ms) and semantic search for everything else (~50ms). Automatically learns
   what you use and promotes it.
 allowed-tools: "mcp__memory__*"
-version: "0.11.0"
+version: "0.11.1"
 author: "Michael Denyer <https://github.com/michael-denyer>"
 license: "MIT"
 ---
@@ -65,7 +65,7 @@ mark_memory_used(id)
 
 | Tool | Purpose |
 |------|---------|
-| `link_memories(from_id, to_id, relation)` | Connect memories |
+| `link_memories(from_memory_id, to_memory_id, relation_type)` | Connect memories |
 | `get_related_memories(memory_id)` | Find connected |
 
 **Relation types**: `relates_to`, `depends_on`, `supersedes`, `refines`, `contradicts`, `elaborates`

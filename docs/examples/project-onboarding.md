@@ -6,16 +6,18 @@ Store key project facts in memory so Claude can reference them across sessions.
 
 You're starting work on a new project and want Claude to remember the important details without repeating them each session.
 
-## Quick Start: Auto-Bootstrap
+## Quick Start: Bootstrap
 
-If your project has README.md or CLAUDE.md, the hot cache auto-populates on first access:
+Bootstrap seeds memories from README.md, CONTRIBUTING.md, docs/README.md and ARCHITECTURE.md.
+It skips CLAUDE.md, which Claude Code already loads. Promote the memories to put them in the
+hot cache:
 
 ```text
 # Via CLI
-uv run memory-mcp-cli bootstrap
+uv run memory-mcp-cli bootstrap --promote
 
 # Or via MCP tool
-Claude: [calls bootstrap_project()]
+Claude: [calls bootstrap_project(promote_to_hot=True)]
 → Bootstrapped 15 memories from 2 file(s) (15 promoted to hot cache)
 ```
 

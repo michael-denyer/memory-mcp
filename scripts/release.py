@@ -12,6 +12,7 @@ MANIFESTS = (
     "server.json",
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
+    "skills/memory-mcp/SKILL.md",
 )
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
@@ -43,12 +44,16 @@ def validate(files: dict[str, str], tag: str = "") -> str:
         for p in tomllib.loads(files["uv.lock"])["package"]
         if p["name"] == project["name"] and p["source"] == {"editable": "."}
     ]
+    skill = re.search(r'^version: "(.*)"$', files["skills/memory-mcp/SKILL.md"], re.MULTILINE)
+    if skill is None:
+        raise ValueError("Cannot locate the bundled skill version")
     for label, record in (
         ("registry", server),
         ("registry package", package),
         ("plugin", plugin),
         ("marketplace", listing),
         ("uv.lock", locked),
+        ("skill", {"version": skill[1]}),
     ):
         if record["version"] != version:
             raise ValueError(f"{label} version {record['version']!r} does not match {version}")
@@ -60,13 +65,17 @@ def bump(files: dict[str, str], old: str, new: str) -> None:
         raise ValueError("Expected a version of the form X.Y.Z")
     # Limit TOML edits to the project. Preserve comments and dependency versions.
     name = tomllib.loads(files["pyproject.toml"])["project"]["name"]
-    for path in ("pyproject.toml", "uv.lock"):
-        prefix = f'name = "{name}"\nversion = "'
+    toml_prefix = f'name = "{name}"\nversion = "'
+    for path, prefix in (
+        ("pyproject.toml", toml_prefix),
+        ("uv.lock", toml_prefix),
+        ("skills/memory-mcp/SKILL.md", '\nversion: "'),
+    ):
         needle = f'{prefix}{old}"'
         if files[path].count(needle) != 1:
             raise ValueError(f"Cannot locate a unique project version in {path}")
         files[path] = files[path].replace(needle, f'{prefix}{new}"')
-    for path in MANIFESTS[2:]:
+    for path in (p for p in MANIFESTS if p.endswith(".json")):
         obj = json.loads(files[path])
         if path == "server.json":
             obj["packages"][0]["version"] = new

@@ -1,11 +1,35 @@
 """Tests for memory promotion."""
 
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
 from memory_mcp.config import Settings
+from memory_mcp.scoring import compute_salience_score
 from memory_mcp.storage import (
     MemoryType,
     PromotionSource,
     Storage,
 )
+
+
+@pytest.mark.parametrize(
+    "importance, trust, accesses, age_days, expected",
+    [
+        (0.0, 0.0, 0, None, 0.0),
+        (1.0, 0.0, 0, None, 0.15),
+        (0.0, 1.0, 0, None, 0.15),
+        (0.0, 0.0, 10, None, 0.2),
+        (0.0, 0.0, 20, None, 0.4),
+        (0.0, 0.0, 50, None, 0.4),  # accesses past 20 add nothing
+        (0.0, 0.0, 0, 0, 0.3),
+        (0.0, 0.0, 0, 14, 0.15),  # recency halves every 14 days
+        (1.0, 1.0, 20, 0, 1.0),
+    ],
+)
+def test_salience_score_weights_each_signal(importance, trust, accesses, age_days, expected):
+    last = None if age_days is None else datetime.now(UTC) - timedelta(days=age_days)
+    assert compute_salience_score(importance, trust, accesses, last) == expected
 
 
 class TestAutoPromotion:
