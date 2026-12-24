@@ -15,6 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
     "fastmcp>=4.1.2,<5",  # >=3.2 required by GHSA advisory; v2 line is EOL
@@ -64,6 +65,9 @@ select = ["E", "F", "I", "N", "W", "B", "UP", "SIM", "DTZ"]
 [tool.mypy]
 ignore_missing_imports = true
 no_strict_optional = true
+
+[tool.coverage.report]
+precision = 2  # At the default of 0, 86.5% rounds up to 87 and passes --cov-fail-under=87
 
 [dependency-groups]
 dev = [

@@ -163,7 +163,7 @@ uv run ruff format .          # Format
 ## Release Process
 
 Run `./scripts/bump-version.sh <version>` to update the package, lockfile,
-registry and plugin manifests. Update the bundled skill version and changelog
-in the same PR. Once push CI passes on the merged commit on `main`, tag it
+registry, plugin manifests and bundled skill version. Update the changelog in
+the same PR. Once push CI passes on the merged commit on `main`, tag it
 `v<version>` and publish the GitHub release. The publish workflow builds
 the distributions, uploads them to PyPI and publishes the MCP Registry entry.

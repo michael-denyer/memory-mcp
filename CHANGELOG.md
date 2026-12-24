@@ -10,6 +10,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - CI fails when line coverage drops below 87%, and runs actionlint and markdownlint through
   pre-commit. Hypothesis property tests cover secret redaction and salience scoring.
+- The Docker image runs Python 3.13 instead of 3.11. It installs fastmcp 4.2.10, fastapi 0.168.1,
+  starlette 1.10.0, pydantic 2.14.4, transformers 5.25.1, sentence-transformers 6.3.0 and
+  huggingface-hub 2.6.0.
+- CI tests Python 3.13, and the package lists it as supported.
+- The secret scan covers every push to `main`, merge commits and the whole of a renamed file. It
+  fails when `git log` fails, and it ignores gitleaks settings that come from the scanned commits.
+
+### Fixed
+
+- `scripts/bump-version.sh` updates the bundled skill version, and the publish check rejects a
+  release where it differs. The skill still said 0.11.0 in 0.11.1.
+- A later push to `main` no longer cancels the CI run that the publish gate needs for a tag.
+- The example workflows and the skill call tools that exist, with their real parameters.
 
 ## [0.11.1] - 2026-12-09
 
