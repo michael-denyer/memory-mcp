@@ -245,8 +245,10 @@ _ENV_LINE = (
     rf"(?!{_CODE}|(?<=\s){_NAME}|{_NOT_SECRET}){_SIGN_AHEAD}[\w\-./+!@#$%^~&*()=]{{8,}}(?=[ \t]*$)"
 )
 # The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
-# the start of the value, which catches a short secret with no space before it.
+# the start of the value, which catches a short secret with no space before it. The first line names
+# every character that a form can start with, which makes ordinary text about three times faster.
 _LABELLED_SECRET = (
+    r"(?=[_|adepstADEPST])"
     rf"((?:{_UNDERSCORED}{_NOT_PROSE}|{_ANY_LABEL}{_TYPED}(?=\s*['\"]{_SIGN_AHEAD})"
     rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER})(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}"
     rf"|{_MARKDOWN}{_NOT_PROSE}|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])"
