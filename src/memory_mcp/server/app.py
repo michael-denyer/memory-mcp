@@ -241,7 +241,7 @@ def promoted_memories_resource() -> str:
     Contains all frequently-used memories that have been auto-promoted based on
     access patterns or manually promoted. The hot-cache resource draws from this.
 
-    If empty and documentation files exist, auto-bootstraps from README.md, CLAUDE.md, etc.
+    If empty and MEMORY_MCP_AUTO_BOOTSTRAP is on, seeds from README.md, CONTRIBUTING.md, etc.
 
     Project-aware: If project awareness is enabled, filters to current project
     plus global memories.

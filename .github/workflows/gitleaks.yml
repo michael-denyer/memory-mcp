@@ -53,8 +53,8 @@ jobs:
       # skipped the old name, such as *.svg. --no-renames shows the whole file.
       # gitleaks skips a file, without an error, when its name ends in a
       # backslash, so fail on those too.
-      # A commit cannot turn the scan off for itself: gitleaks reads neither its
-      # .gitleaks.toml, nor its .gitleaksignore, nor its gitleaks:allow comments.
+      # gitleaks reads neither a .gitleaks.toml, nor a .gitleaksignore, nor a
+      # gitleaks:allow comment that comes from the commits it scans.
       # To allow a false positive, extend the config that the step writes.
       # git and gitleaks print text from the commits, which the runner could
       # read as workflow commands. stop-commands turns those off for the rest of
