@@ -112,6 +112,13 @@ _FRAGMENTS = [
     "define('password', '",
     "| password | ",
     " |\n",
+    "- name: PASSWORD\n  value: ",
+    '{"name": "api_key", "value": "',
+    "password is ",
+    "--token ",
+    "api key '",
+    "<password>",
+    "</password>",
     "P@ssw0rd!2024",
     'os.environ["KEY1"]',
     "&user=",
@@ -232,6 +239,28 @@ def test_redaction_removes_a_password_in_a_table_cell(password: str) -> None:
     )
 
 
+@given(
+    label=st.sampled_from(["The password is ", "api key was '", "login bob password ", "--token "]),
+    word=st.text(alphabet=_ALNUM, min_size=8, max_size=80).filter(
+        lambda text: re.search("[A-Za-z]", text) and re.search("[0-9]", text)
+    ),
+    after=st.sampled_from(["", " and", ", user: bob", "' next", ").", "\n"]),
+)
+def test_redaction_removes_a_password_with_no_separator(label: str, word: str, after: str) -> None:
+    assert redact_secrets(f"{label}{word}{after}") == f"{label}[REDACTED]{after}"
+
+
+@given(
+    password=_keys.filter(
+        lambda text: re.search("[A-Za-z]", text) and not re.search(r"-|\$\{", text)
+    )
+)
+def test_redaction_removes_a_password_in_an_xml_element(password: str) -> None:
+    assert redact_secrets(f"<db><password>{password}</password><user>bob</user></db>") == (
+        "<db><password>[REDACTED]</password><user>bob</user></db>"
+    )
+
+
 @given(password=passwords, planted=provider_tokens)
 def test_redaction_removes_a_password_next_to_a_provider_token(
     password: str, planted: tuple[str, str]
@@ -256,6 +285,7 @@ def test_redaction_removes_a_password_next_to_a_provider_token(
 @example(text='passwd:password:"fakefake')
 @example(text='passwd:"password:"fakefake""')
 @example(text='password = os.environ["KEY1"]')
+@example(text="access_key:'pwd='fakefake1'0")
 def test_redaction_is_idempotent(text: str) -> None:
     once = redact_secrets(text)
     assert redact_secrets(once) == once

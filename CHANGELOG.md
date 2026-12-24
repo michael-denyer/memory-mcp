@@ -17,6 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Redact a secret assigned to a subscript (`$config['api_key'] = '...'`), printed by PHP
   (`[password] => ...`), passed to `define` or `setenv`, or written in a Markdown table cell after
   its label.
+- Redact a secret stored as a pair of `name` and `value` fields, as in Kubernetes, ECS and Terraform
+  (`{"name": "SECRET_KEY", "value": "..."}`, or `name:` and `value:` on two lines).
+- Redact a random-looking word in four forms that have no separator: `The password is ...`,
+  `--password ...` on a command line, `password ...` as in a `.netrc` file or SQL statement, and
+  `Authorization: Token ...`. Text such as `the token is base64-encoded` and code such as
+  `Token nextToken2 = ...` are unchanged.
+- Redact a random-looking value in an XML element, such as `<password>...</password>`.
 - Redact the whole of an unquoted value on a `NAME=value` or `NAME: value` line, even when it
   contains `&`, `)` or `=`, as a Django key can.
 - Redact a quoted secret after a label with a type, such as `password: str = "..."` or
