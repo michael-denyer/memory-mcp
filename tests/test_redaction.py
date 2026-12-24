@@ -79,6 +79,9 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("{'api_key': 'fakefake1234'}", "{'api_key': [REDACTED]}"),
         ('{"token":"fakefake1234","user":"bob"}', '{"token":[REDACTED],"user":"bob"}'),
         ('{"password": "P@ss word 2024!"}', '{"password": [REDACTED]}'),
+        ('"password": P@ssw0rd!2024', '"password": [REDACTED]'),
+        ("'api_key': fakefake1234", "'api_key': [REDACTED]"),
+        ('{"token": 1234567890}', '{"token": [REDACTED]}'),
         (
             r"{\"password\": \"P@ssw0rd!2024\", \"user\": \"bob\"}",
             r"{\"password\": [REDACTED], \"user\": \"bob\"}",
@@ -160,6 +163,30 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
         (
             r"client_secret=fakefake1234\nBearer fakefakefakefakefakefake",
             r"client_secret=[REDACTED]\nBearer [REDACTED]",
+        ),
+        (
+            r'password="Fake1234\api_key="fakefake1234"',
+            "password=[REDACTED]api_key=[REDACTED]",
+        ),
+        (
+            """password="Fake1234!, api_key":'fakefake1234'""",
+            'password=[REDACTED], api_key":[REDACTED]',
+        ),
+        # A label whose value starts with another label, as in nested YAML or an empty .env value
+        (
+            "secret:\n  client_secret: fakefake1234\n  user: bob",
+            "secret:\n  [REDACTED]secret: [REDACTED]\n  user: bob",
+        ),
+        ("secret:\n  password: P@ssw0rd!2024", "secret:\n  password: [REDACTED]"),
+        ('secret:\n  password: "P@ss word 2024!"', "secret:\n  password: [REDACTED]"),
+        ("TOKEN=\nPASSWORD = fakefake1234", "TOKEN=\nPASSWORD = [REDACTED]"),
+        (
+            "token=fakefake1234-password: fakefake5678",
+            "token=[REDACTED]password: [REDACTED]",
+        ),
+        (
+            "token=fakefake1234Bearer fakefakefakefakefakefake",
+            "token=[REDACTED]Bearer [REDACTED]",
         ),
         # A second labelled value with no whitespace in front of it
         (
@@ -255,6 +282,8 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "password = $config.password",
         "password=%DB_PASSWORD%",
         '{"client_secret": client_secret,}',
+        '{"token": self.token}',
+        '{"token": get_token()}',
         'token = re.sub("([.,!?()])", r" \\1", token)',
         # Numbers, paths and Markdown
         "cost per token: $0.000015",

@@ -64,7 +64,7 @@ provider_tokens = st.one_of(
 )
 
 # The second kind has more symbols. Its first and last characters keep it from reading as a variable
-# or as the punctuation around a value.
+# or as the punctuation around a value. "%NAME%" is a Windows variable.
 passwords = st.one_of(
     st.text(alphabet=_ALNUM + "_-./+!@#%^", min_size=8, max_size=40),
     st.builds(
@@ -73,7 +73,7 @@ passwords = st.one_of(
         st.text(alphabet=_ALNUM + "_-./+!@#%^$*~?&;,|(){}[]", min_size=6, max_size=38),
         st.sampled_from("0123456789"),
     ),
-).filter(lambda password: redact_secrets(password) == password)
+).filter(lambda text: redact_secrets(text) == text and not re.fullmatch("%[A-Z_]+%", text))
 
 # Assemble the key labels at runtime so secret scanners ignore them.
 _DASHES = "-" * 5
@@ -153,7 +153,10 @@ def test_redaction_removes_a_password_next_to_a_provider_token(
 @example(text="api_key=sk-proj-" + "A1" * 30)
 @example(text="token://x:!y@")
 @example(text="db://token:~@host")
+@example(text="token://,:?@")
 @example(text='password:"fakefake"0')
+@example(text='passwd:password:"fakefake')
+@example(text='passwd:"password:"fakefake""')
 @example(text='password = os.environ["KEY1"]')
 def test_redaction_is_idempotent(text: str) -> None:
     once = redact_secrets(text)
