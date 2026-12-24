@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   release where it differs. The skill still said 0.11.0 in 0.11.1.
 - A later push to `main` no longer cancels the CI run that the publish gate needs for a tag.
 - The example workflows and the skill call tools that exist, with their real parameters.
+- `/memory-mcp:list` no longer suggests a `show` command that does not exist, and the API reference
+  no longer says that the `memory://hot-cache` resource loads project docs when it is empty.
 
 ## [0.11.1] - 2026-12-09
 

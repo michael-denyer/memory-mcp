@@ -22,5 +22,4 @@ Present results in a clear table showing:
 
 Offer follow-up actions:
 
-- `/memory-mcp:show <id>` to see full details
 - `/memory-mcp:recall <query>` for semantic search
