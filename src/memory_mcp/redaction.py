@@ -160,10 +160,12 @@ def _secret_start(char: str) -> str:
     them. Each search repeats ``char``, which cannot leave the value. The bound keeps a long line of
     labels linear.
     """
-    # f(user1), (RFC-7519) or <token-1>, and tuple[int32, ...] if it closes or goes on to a new line
+    # f(user1), (RFC-7519) or <token-1>, and tuple[int32, ...] if it closes or goes on to a new
+    # line. A field such as "user: bob" after the comma marks a password.
     closed = rf"[(\[{{<]{char}{{0,64}}[)\]}}>]"
     unclosed = "|".join(
-        rf"\{start}{char}{{0,64}},(?=\s*?[\r\n]|[^\r\n]{{0,200}}(?:\{end}|[,(\[{{][ \t]*[\r\n]))"
+        rf"\{start}{char}{{0,64}},(?=\s*?[\r\n]|[^\r\n]{{0,200}}\{end}"
+        r"|(?![^\r\n]{0,200}\w:\s)[^\r\n]{0,200}[,(\[{][ \t]*[\r\n])"
         for start, end in ("()", "[]", "{}", "<>")
     )
     bracketed_term = rf"[\w.]*(?:{closed}|{unclosed}){_VALUE_END}"
@@ -191,7 +193,7 @@ _QUOTED_CHAR = r"(?:(?!\2)\S)"
 _MESSAGE_WORD = (
     r"\b(?i:an|and|are|as|at|be|by|can|for|from|has|if|in|is|it|must|no|not|of|on|or|should|that"
     r"|the|this|to|will|with|you|your|again|enter|error|expired|failed|invalid|missing|please"
-    r"|required|wrong|key|password|secret|token)\b"
+    r"|required|wrong)\b"
 )
 _PASSPHRASE = rf"(?![a-z ]*{_MESSAGE_WORD})[a-z]{{2,20}}(?: [a-z]{{2,20}}){{3,23}}\2"
 _MESSAGE = rf"['\"](?=[A-Za-z']+ )(?:[A-Za-z',]+ ){{0,12}}{_MESSAGE_WORD}[ .!?'\"]"
@@ -223,10 +225,10 @@ _CODE = (
 # settings.s3_secret_key, KEY_2, @access_key and @passphrase
 _WORD = r"[A-Za-z]{0,30}[0-9]{0,3}"
 _MORE_WORDS = rf"(?:(?:_|(?:\??\.|->|::)(?=[A-Za-z_])){_WORD}){{1,9}}"
-# k8s_secret_key and s3SecretKey
+# k8s_secret_key, ed25519_key and s3SecretKey, but not Winter2024Password
 _KEY_NAME = (
-    r"[A-Za-z]\w{0,40}"
-    r"(?:_(?i:key|token|secret|password)|(?<=[a-z0-9])(?:Key|Token|Secret|Password))"
+    r"(?:(?:ed25519|(?:[A-Za-z]{1,20}[0-9]{1,2}){1,3})[A-Za-z_]{0,40}_(?i:key|token|secret)"
+    r"|[a-z]{1,20}[0-9]{1,2}[A-Za-z]{0,20}(?:Key|Token|Secret))"
 )
 # AES-256-GCM, argon2id, sha256sum and id_ed25519
 _ALGORITHM = (
@@ -235,7 +237,7 @@ _ALGORITHM = (
 )
 _FILE = r"[\w.\-~/]{1,200}\.(?:key|pem|crt|cer|p8|p12|pfx|json|ya?ml|txt)"
 _NAME = (
-    rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}|{_KEY_NAME}|{_ALGORITHM}|{_FILE}"
+    rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}|{_ALGORITHM}|{_FILE}"
     rf"|process\.env\.\w+!|Uint8Array){_VALUE_END}"
 )
 # Option<[u8; 32]> and [u8; 32]
@@ -250,7 +252,8 @@ _NOT_EMPTY = (
     r"|[ \t]*\r?\n\s*[\w.\-]{1,40}[ \t]*(?::(?!\S)|[:=][ \t]*[^\s=]))"
 )
 _NOT_A_REFERENCE = (
-    rf"{_NOT_EMPTY}(?!\s*(?:{_CODE}|{_NAME}|{_FIELD_NAME}|{_ADDRESS}|{_TYPE})){_NOT_A_NAME}"
+    rf"{_NOT_EMPTY}(?!\s*(?:{_CODE}|{_NAME}|{_KEY_NAME}{_VALUE_END}|{_FIELD_NAME}|{_ADDRESS}"
+    rf"|{_TYPE})){_NOT_A_NAME}"
 )
 _KEY_SEPARATOR = (
     rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}"

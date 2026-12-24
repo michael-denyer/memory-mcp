@@ -68,6 +68,7 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("password: Pa(ssw0rd12, user: bob", "password: [REDACTED], user: bob"),
         ("{password: Pa(ssw0rd12, user: bob}", "{password: [REDACTED], user: bob}"),
         ("password: S3cret[9kLm, user: bob", "password: [REDACTED], user: bob"),
+        ("password: Pa(ssw0rd12, user: bob,\n", "password: [REDACTED], user: bob,\n"),
         # A capital letter after closing punctuation does not start a field name
         ("password: A0000)A0 user: bob", "password: [REDACTED] user: bob"),
         # A value stops at the next label, so the secret after it is caught too
@@ -170,6 +171,11 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("passcode = 'fakefake1234'", "passcode = [REDACTED]"),
         ("passphrase: fake.123.fake", "passphrase: [REDACTED]"),
         ("passcode = 123_456_789", "passcode = [REDACTED]"),
+        # A value that ends in a label word
+        ("Passwords: Winter2024Password", "Passwords: [REDACTED]"),
+        ("passcode: fake2024_key", "passcode: [REDACTED]"),
+        ("| Password | fake22Password |", "| Password | [REDACTED] |"),
+        ("password: 'correct horse secret battery'", "password: [REDACTED]"),
         ("secret_key:\n  fakefake1234", "secret_key:\n  [REDACTED]"),
         ("SECRET_KEY =\n    'fakefake1234'", "SECRET_KEY =\n    [REDACTED]"),
         ("\u017fecret: fakefake1234", "\u017fecret: [REDACTED]"),
