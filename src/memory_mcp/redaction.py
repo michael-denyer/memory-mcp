@@ -22,10 +22,11 @@ _LABEL_QUOTE = r"\\?['\"]"
 _PLAIN_SEPARATOR = rf"(?:{_LABEL_QUOTE})?\s*[:=]"
 # Markdown puts bold, italics or backticks around a label. They close before or after the colon.
 _MARKUP = r"[*_`]{1,4}"
-_MARKDOWN = rf"(?:(?:{_MARKUP})?\s*:{_MARKUP}(?=\s)|{_MARKUP}\s*[:=])"
-# Go assigns with ":=", and Ruby and PHP write a pair with "=>".
-_OPERATOR = rf"(?:{_LABEL_QUOTE}|{_MARKUP})?\s*(?::=|=>)"
-_SEPARATOR = rf"(?:{_OPERATOR}|{_MARKDOWN}|{_PLAIN_SEPARATOR})"
+_MARKDOWN = rf"(?:(?:{_MARKUP})?\s*:{_MARKUP}(?=\s)|(?!_+\s*[:=]){_MARKUP}\s*[:=])"
+# Go assigns with ":=", and Ruby and PHP write a pair with "=>". An underscore before the separator
+# is more often the end of a variable name than Markdown, so "token_:" belongs here too.
+_ASSIGNMENT = rf"(?:(?:{_LABEL_QUOTE}|{_MARKUP})?\s*(?::=|=>)|_{{1,4}}\s*[:=])"
+_SEPARATOR = rf"(?:{_ASSIGNMENT}|{_MARKDOWN}|{_PLAIN_SEPARATOR})"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
@@ -169,21 +170,21 @@ _BARE_VALUE = (
     rf"(?:({_QUOTE})(?!{_quoted_rest(3)}))?(?!{_QUOTE}){_secret_start(_CHECKED_CHAR)}"
     rf"(?:(?:(?!{_NEXT_SECRET}){_PLAIN}){{8,}}+(?:(?={_CODE_SUFFIX})|{_TAIL}*+)|{_TAIL}++)"
 )
-# After an operator or a quoted label, a bare word is a variable name. After a Markdown label it is
-# prose, and one in backticks is a type or a name.
+# After an assignment or a quoted label, a bare word is a variable name. After a Markdown label it
+# is prose, and one in backticks is a type or a name.
 _SIGN = rf"{_SIGN_AHEAD}{_BARE_CHAR}{{0,64}}?(?:{_SYMBOL}|[0-9])"
 _NOT_A_NAME = rf"(?=\s*(?:{_QUOTE}|{_SIGN}))"
 _NOT_PROSE = rf"(?=\s*(?:['\"]|{_SIGN}))"
-# parse(token), !token.has(1), $this->hash(1), &oauth2.Token{}, tokens[0] and `Bearer ${token}`. In
-# code, no letter or digit follows a closing bracket.
+# parse(token), !token.has(1), $this->hash(1), &oauth2.Token{}, tokens[0] and `Bearer ${token}`. A
+# letter or digit after the closing bracket, or before a symbol other than "!=", marks a password.
 _CODE = (
     r"(?:(?:[!&]{0,2}|\$(?=\w+->))[A-Za-z_]\w*+(?:(?:\.|::|->)[A-Za-z_]\w*+)*+"
-    r"[(\[{](?![^\s()\[\]{}]*[)\]}]\w)|`[^`\r\n]{0,80}\$\{)"
+    rf"[(\[{{](?!\S{{0,64}}?\w{_SYMBOL}(?!=)|[^\s()\[\]{{}}]*[)\]}}]\w)|`[^`\r\n]{{0,80}}\$\{{)"
 )
 # The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
 # the start of the value, which catches a short secret with no space before it.
 _LABELLED_SECRET = (
-    rf"({_LABEL}(?:{_OPERATOR}(?!\s*{_CODE}){_NOT_A_NAME}|{_MARKDOWN}{_NOT_PROSE}"
+    rf"({_LABEL}(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}|{_MARKDOWN}{_NOT_PROSE}"
     rf"|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])\s*)"
     rf"(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )

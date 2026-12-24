@@ -120,6 +120,8 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("password => 'fakefake1234'", "password => [REDACTED]"),
         ("password => P@ssw0rd!2024", "password => [REDACTED]"),
         ("password => Pa(ss)w0rd12", "password => [REDACTED]"),
+        ("password => S3cret[9!kLm$2", "password => [REDACTED]"),
+        ("password := Tr0ub4dor(&3xyz!", "password := [REDACTED]"),
         ("['password' => 'fakefake1234']", "['password' => [REDACTED]]"),
         ("'password' => 'fakefakefake'", "'password' => [REDACTED]"),
         ('{:password=>"fakefake1234"}', "{:password=>[REDACTED]}"),
@@ -419,6 +421,8 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "- `token`: Optional[str] = None",
         "- `token`: `Optional[str]`",
         "token_: Iterator[Token]",
+        "token_: Iterator[Token2]",
+        "token_ = parse_token(raw, 2)",
         "password:**required**",
         "the **token**, or `token`, is optional",
         # Slugs and file names that contain a token prefix
