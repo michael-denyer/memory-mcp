@@ -17,12 +17,15 @@ _GITHUB_APP_TOKEN = (
 )
 
 _LABEL = r"(?i:password|passwd|secret|token|api[_-]?key|auth[_-]?token|private[_-]?key)"
+# JSON and dict literals quote the label, and JSON inside a string escapes that quote.
+_LABEL_QUOTE = r"\\?['\"]"
+_PLAIN_SEPARATOR = rf"(?:{_LABEL_QUOTE})?\s*[:=]"
 # Markdown puts bold, italics or backticks around a label. They close before or after the colon.
 _MARKUP = r"[*_`]{1,4}"
-_COLON = rf":(?!=)(?:{_MARKUP}(?=\s))?"
-# JSON and dict literals quote the label, and JSON inside a string escapes that quote. Go assigns
-# with ":=", and Ruby and PHP write a pair with "=>".
-_SEPARATOR = rf"(?:\\?['\"]|{_MARKUP})?\s*(?:{_COLON}|:=|=>|=(?!>))"
+_MARKDOWN = rf"(?:(?:{_MARKUP})?\s*:{_MARKUP}(?=\s)|{_MARKUP}\s*[:=])"
+# Go assigns with ":=", and Ruby and PHP write a pair with "=>".
+_OPERATOR = rf"(?:{_LABEL_QUOTE}|{_MARKUP})?\s*(?::=|=>)"
+_SEPARATOR = rf"(?:{_OPERATOR}|{_MARKDOWN}|{_PLAIN_SEPARATOR})"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
@@ -80,34 +83,47 @@ _CLOSER = r"[,;&|)\]}'\"`]"
 _MARKER = r"\[(?:[A-Z_]+_)?REDACTED\]"
 # A Markdown field name is left out, because its markup could be part of a password.
 _NEXT_FIELD = (
-    r"(?:(?:[\w.\-]{1,40}|[A-Z]\w{0,20}(?: \w{1,20}){1,3})(?:\\?['\"])?\s*[:=]|(?i:bearer)\s)"
+    rf"(?:(?:[\w.\-]{{1,40}}|[A-Z]\w{{0,20}}(?: \w{{1,20}}){{1,3}}){_PLAIN_SEPARATOR}"
+    r"|(?i:bearer)\s)"
 )
-_NEXT_SECRET = (
-    rf"(?:{_LABEL}{_SEPARATOR}(?:\s*(?:{_QUOTE}|{_MARKER})|\s+\S{{8}})"
-    rf"|(?i:bearer)\s+(?:[\w.\-]{{20}}|{_MARKER})|:{_MARKER}@)"
-)
-_VALUE_STOP = (
-    rf"(?:{_CLOSER}{{1,9}}(?:\s|\Z|{_NEXT_FIELD})|(?:\\[nrt]){{1,4}}{_NEXT_FIELD}"
-    rf"|{_NEXT_SECRET}|</[A-Za-z])"
-)
-_BARE_CHAR = rf"(?:(?!{_VALUE_STOP})\S)"
+_CLOSING = rf"{_CLOSER}{{1,9}}(?:\s|\Z|{_NEXT_FIELD})"
+_FIELD_END = rf"{_CLOSING}|(?:\\[nrt]){{1,4}}{_NEXT_FIELD}|</[A-Za-z]"
+# What follows a quote that opens a value. Anything else follows a closing quote.
+_OPENS = rf"(?!\s|{_CLOSING})(?=[^\r\n]{{8}})"
+
+
+def _next_secret(separator: str) -> str:
+    """Match the start of a second secret, with ``separator`` after its label."""
+    return (
+        rf"(?:{_LABEL}{separator}(?:\s*(?:{_QUOTE}{_OPENS}|{_MARKER})|\s+\S{{8}})"
+        rf"|(?i:bearer)\s+(?:[\w.\-]{{20}}|{_MARKER})|:{_MARKER}@)"
+    )
+
+
+_NEXT_SECRET = _next_secret(_SEPARATOR)
+_BARE_CHAR = rf"(?:(?!{_FIELD_END}|{_NEXT_SECRET})\S)"
 _BRACKETED = r"\([^\s()]*\)|\[[^\s\[\]]*\]"
 
-_VALUE_END = rf"(?:[\\'\"`]|\s|\Z|{_VALUE_STOP})"
+# A bare value stops at a Markdown label, or one with an operator, but the checks for a secret read
+# on through it. Otherwise a short value that touches such a label would be kept.
+_CHECK_STOP = rf"(?:{_FIELD_END}|{_next_secret(_PLAIN_SEPARATOR)})"
+_CHECKED_CHAR = rf"(?:(?!{_CHECK_STOP})\S)"
+_VALUE_END = rf"(?:[\\'\"`]|\s|\Z|{_CHECK_STOP})"
 # get_token() or os.environ["TOKEN"]
 _CODE_SUFFIX = rf"(?:\(\)|[(\[]['\"][^'\"\s]*['\"][)\],])(?:{_VALUE_END}|[.(\[])"
 
 _NOT_SECRET = (
-    # Comparison (in ":==", the first "=" belongs to ":="), home path, URL
-    r"(?<=[^:]=)=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"
+    r"(?<==)=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"  # comparison, home path, URL
     r"|!?\[[^\[\]\r\n]{0,80}\]\("  # Markdown link or image
-    # Already redacted, here or by a provider pattern
-    rf"|\[REDACTED\]|\[[A-Z_]+_REDACTED\](?:{_VALUE_END}|@)"
     r"|\$\([\w./\-]+\s"  # $(command with arguments)
     r"|[A-Za-z_][\w.]*[(\[]['\"]"  # get("name") or settings["name"]
+    # The next two may follow an operator that was read as part of the value
+    r"|(?:(?<=:)=|(?<==)>)?(?:"
+    # Already redacted, here or by a provider pattern
+    rf"\[REDACTED\]|\[[A-Z_]+_REDACTED\](?:{_VALUE_END}|@)"
     # $name, $NAME, $this->name, $env:NAME, $_POST["name"]
     r"|\$(?:[A-Z0-9_]+|[a-z_]+)(?:(?:->|[.:])[A-Za-z_]+)*"
-    rf"(?:{_VALUE_END}|\(\)|[(\[]['\"])"
+    rf"(?:{_VALUE_END}|\(\)|[(\[]['\"]))"
     # ${NAME}, $(command), %(name)s, {name!r}, %NAME%, 1,000,000, $0.15 and u64::MAX
     r"|(?:[$%][({]+[\w.:\-]+[)}]+s?|\{+[\w.]+![rsa]\}+|%[A-Z_]+%|\$?\d[\d,.]*|\w+(?:::\w+)+)"
     rf"{_VALUE_END}"
@@ -135,7 +151,7 @@ def _quoted_rest(group: int) -> str:
     A quote around another label, or one that opens its value, is not a closing quote. The same goes
     for a quote after a redacted label, so that a second pass changes nothing.
     """
-    next_label = rf"\\?{_LABEL}(?:{_SEPARATOR}\s*(?:\{group}|\[REDACTED\])|\{group}\s*[:=])"
+    next_label = rf"\\?{_LABEL}(?:{_SEPARATOR}\s*(?:\{group}{_OPENS}|\[REDACTED\])|\{group}\s*[:=])"
     return rf"(?:(?!\{group}|{next_label})(?:\\.|[^\\\r\n]))*+\{group}"
 
 
@@ -150,15 +166,25 @@ _QUOTED_VALUE = (
 )
 _TAIL = rf"(?:{_BRACKETED}|{_BARE_CHAR})"
 _BARE_VALUE = (
-    rf"(?:({_QUOTE})(?!{_quoted_rest(3)}))?(?!{_QUOTE}){_secret_start(_BARE_CHAR)}"
+    rf"(?:({_QUOTE})(?!{_quoted_rest(3)}))?(?!{_QUOTE}){_secret_start(_CHECKED_CHAR)}"
     rf"(?:(?:(?!{_NEXT_SECRET}){_PLAIN}){{8,}}+(?:(?={_CODE_SUFFIX})|{_TAIL}*+)|{_TAIL}++)"
 )
-# After these, a bare word can be a secret. After any other separator, such as "=>" or the one that
-# follows a quoted label, it is a variable name.
-_PLAIN_SEPARATOR = rf"(?:(?:{_MARKUP})?\s*{_COLON}|\s*(?::=|=(?!>)))"
-_NOT_A_WORD = rf"(?=\s*(?:{_QUOTE}|{_SIGN_AHEAD}{_BARE_CHAR}{{0,64}}?(?:{_SYMBOL}|[0-9])))"
+# After an operator or a quoted label, a bare word is a variable name. After a Markdown label it is
+# prose, and one in backticks is a type or a name.
+_SIGN = rf"{_SIGN_AHEAD}{_BARE_CHAR}{{0,64}}?(?:{_SYMBOL}|[0-9])"
+_NOT_A_NAME = rf"(?=\s*(?:{_QUOTE}|{_SIGN}))"
+_NOT_PROSE = rf"(?=\s*(?:['\"]|{_SIGN}))"
+# parse(token), !token.has(1), $this->hash(1), &oauth2.Token{}, tokens[0] and `Bearer ${token}`. In
+# code, no letter or digit follows a closing bracket.
+_CODE = (
+    r"(?:(?:[!&]{0,2}|\$(?=\w+->))[A-Za-z_]\w*+(?:(?:\.|::|->)[A-Za-z_]\w*+)*+"
+    r"[(\[{](?![^\s()\[\]{}]*[)\]}]\w)|`[^`\r\n]{0,80}\$\{)"
+)
+# The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
+# the start of the value, which catches a short secret with no space before it.
 _LABELLED_SECRET = (
-    rf"({_LABEL}(?:{_PLAIN_SEPARATOR}|{_SEPARATOR}{_NOT_A_WORD})\s*)"
+    rf"({_LABEL}(?:{_OPERATOR}(?!\s*{_CODE}){_NOT_A_NAME}|{_MARKDOWN}{_NOT_PROSE}"
+    rf"|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])\s*)"
     rf"(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 
@@ -187,11 +213,12 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         # API keys and tokens with specific formats
         (r"sk-ant-[A-Za-z0-9_-]{20,}", re.IGNORECASE, "[ANTHROPIC_KEY_REDACTED]"),
         (_OPENAI_SCOPED_KEY, re.IGNORECASE, "[OPENAI_KEY_REDACTED]"),
-        (r"sk-[A-Za-z0-9]{48,}", re.IGNORECASE, "[OPENAI_KEY_REDACTED]"),
         (r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE, "[GITHUB_PAT_REDACTED]"),
+        # Before the short prefixes below, which can occur by chance inside its JWT
+        (_GITHUB_APP_TOKEN, re.IGNORECASE, "[GITHUB_APP_TOKEN_REDACTED]"),
+        (r"sk-[A-Za-z0-9]{48,}", re.IGNORECASE, "[OPENAI_KEY_REDACTED]"),
         (r"ghp_[A-Za-z0-9]{36,}", re.IGNORECASE, "[GITHUB_PAT_REDACTED]"),
         (r"gho_[A-Za-z0-9]{36,}", re.IGNORECASE, "[GITHUB_OAUTH_REDACTED]"),
-        (_GITHUB_APP_TOKEN, re.IGNORECASE, "[GITHUB_APP_TOKEN_REDACTED]"),
         (r"\bxox[baprs]-[A-Za-z0-9-]{10,}", 0, "[SLACK_TOKEN_REDACTED]"),
         (r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])", 0, "[GCP_API_KEY_REDACTED]"),
         (r"AKIA[0-9A-Z]{16}", re.IGNORECASE, "[AWS_KEY_REDACTED]"),

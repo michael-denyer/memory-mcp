@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Redact labelled secrets whose label is written in Markdown (`**Password:** ...`,
   `**Password**: ...` or a label in backticks), assigned with `:=` as in Go, or paired with `=>` as
   in Ruby and PHP.
+- Redact a quoted password that ends in a label word and a separator, such as
+  `password="...token:"`.
+- Redact the whole of a GitHub App token whose JWT contains `sk-`, `ghp_` or `gho_` by chance.
 
 ## [0.11.2] - 2026-12-24
 

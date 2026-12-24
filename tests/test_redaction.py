@@ -21,6 +21,9 @@ TOKENS = [
     ("gho_" + _BODY[:36], "[GITHUB_OAUTH_REDACTED]"),
     ("ghs_" + _BODY[:36], "[GITHUB_APP_TOKEN_REDACTED]"),
     ("ghs_1234567_" + _JWT, "[GITHUB_APP_TOKEN_REDACTED]"),
+    # A JWT can contain the prefix of another provider's token
+    ("ghs_7654321_" + _JWT + "-sk-" + _BODY[:48] + "-x", "[GITHUB_APP_TOKEN_REDACTED]"),
+    ("ghs_1111111_" + _JWT + "-ghp_" + _BODY[:36] + "-x", "[GITHUB_APP_TOKEN_REDACTED]"),
     ("ghu_" + _BODY[:36], "[GITHUB_APP_TOKEN_REDACTED]"),
     ("ghr_" + _BODY[:76], "[GITHUB_APP_TOKEN_REDACTED]"),
 ]
@@ -73,6 +76,14 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         (r'password="Abcdefgh12\"tail" next', "password=[REDACTED] next"),
         ("password: `P@ssw0rd!2024` (staging)", "password: [REDACTED] (staging)"),
         ('password="P@ssw0rd!2024', "password=[REDACTED]"),
+        # A label word at the end of a quoted value does not hide its closing quote
+        ('password="P@ss9token:"', "password=[REDACTED]"),
+        ('password="P@ss9token="', "password=[REDACTED]"),
+        ('password="P@ss9token=>"', "password=[REDACTED]"),
+        ("password='P@ss9secret_:' for the dev box", "password=[REDACTED] for the dev box"),
+        ('{"password": "P@ss9token:", "a": 1}', '{"password": [REDACTED], "a": 1}'),
+        ("run('password=P@ss9token=>')", "run('password=[REDACTED]')"),
+        ("password: P@ss9wordtoken=>'x", "password: [REDACTED]"),
         # JSON and dict keys carry a quote between the label and the separator
         (
             '{"password": "P@ssw0rd!2024", "user": "bob"}',
@@ -96,18 +107,33 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("`password:` fakefake1234", "`password:` [REDACTED]"),
         ("- **`password`:** P@ssw0rd!2024", "- **`password`:** [REDACTED]"),
         ("**Password:** `P@ssw0rd!2024` (staging)", "**Password:** [REDACTED] (staging)"),
-        ("**Password:** fakefakefake", "**Password:** [REDACTED]"),
+        ('**Password:** "P@ss word 2024!"', "**Password:** [REDACTED]"),
+        ("password_: fakefake1234", "password_: [REDACTED]"),
         # Go
         ("password := fakefake1234", "password := [REDACTED]"),
         ('password := "fakefake1234"', "password := [REDACTED]"),
         ("password := `P@ss word 2024!`", "password := [REDACTED]"),
         ('password:="P@ssw0rd!2024"', "password:=[REDACTED]"),
-        ("password:==P@ssw0rd!2024", "password:=[REDACTED]"),
+        ('password := []byte("fakefake1234")', "password := [REDACTED]"),
+        ("password:==P@ssw0rd!2024", "password:[REDACTED]"),
         # Ruby and PHP
         ("password => 'fakefake1234'", "password => [REDACTED]"),
         ("password => P@ssw0rd!2024", "password => [REDACTED]"),
+        ("password => Pa(ss)w0rd12", "password => [REDACTED]"),
         ("['password' => 'fakefake1234']", "['password' => [REDACTED]]"),
+        ("'password' => 'fakefakefake'", "'password' => [REDACTED]"),
         ('{:password=>"fakefake1234"}', "{:password=>[REDACTED]}"),
+        ("`password` => 'fakefake1234'", "`password` => [REDACTED]"),
+        ("`password` := fakefake1234", "`password` := [REDACTED]"),
+        # With no space after it, the end of the operator counts towards the eight characters
+        ("'password'=>'S3cret!'", "'password'=[REDACTED]'"),
+        ("password=>'abc123'", "password=[REDACTED]'"),
+        ("password=>abc1234", "password=[REDACTED]"),
+        ("password=>~/Secr3t!x", "password=[REDACTED]"),
+        ("password=>Pa55(word)", "password=[REDACTED]"),
+        ('password:="abc123"', 'password:[REDACTED]"'),
+        ("password:=abc1234", "password:[REDACTED]"),
+        ("password:=1,000,000", "password:[REDACTED]"),
     ],
 )
 def test_labelled_secret_is_redacted_whole(text, expected):
@@ -240,6 +266,9 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
             "password=fakefake1234<br>**Token:** fakefake5678",
             "password=[REDACTED]Token:** [REDACTED]",
         ),
+        # A short value that touches the next label
+        ("password=S3cret!**Token:** fakefake5678", "password=[REDACTED]Token:** [REDACTED]"),
+        ("password:S3cret!`token`: fakefake5678", "password:[REDACTED]token`: [REDACTED]"),
         (
             'password := "fakefake1234"; token := "fakefake5678"',
             "password := [REDACTED]; token := [REDACTED]",
@@ -358,6 +387,21 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "token => user",
         "tokens.map(token => token.value)",
         "tokens.filter(token => isExpired(token))",
+        # Code that has a digit or a symbol, and references with no quote around them
+        "tokens.map(token => token.slice(0, 8))",
+        "tokens.map(token => token.split('.')[1])",
+        'tokens.map(token => `"${token}"`)',
+        "secret => Buffer.from(secret).toString('base64')",
+        "secret => s3Client.upload(secret)",
+        "password => !password.includes(' ')",
+        "'password' => Hash::make($request->password),",
+        "'password' => $this->hash($password),",
+        ":token => SecureRandom.hex(16),",
+        "if (token := get_token()) is not None:",
+        "if (token := self._claim.token) is None:",
+        "token := generateToken()",
+        "secret := hkdf.Extract(sha256.New, seed, salt)",
+        "token := &oauth2.Token{}",
         'token = re.sub("([.,!?()])", r" \\1", token)',
         # Numbers, paths and Markdown
         "cost per token: $0.000015",
@@ -368,6 +412,13 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "**Token:** see the docs",
         "`token`: see the docs",
         "**Password:** **required**",
+        "**Password**: Required. Must be at least 12 characters.",
+        "**Token:** Authentication uses OAuth",
+        "**Secret:**\nConfigure it in the dashboard.",
+        "* **token**: identifier returned by the lexer",
+        "- `token`: Optional[str] = None",
+        "- `token`: `Optional[str]`",
+        "token_: Iterator[Token]",
         "password:**required**",
         "the **token**, or `token`, is optional",
         # Slugs and file names that contain a token prefix

@@ -134,16 +134,32 @@ def test_redaction_removes_planted_provider_token(
 
 
 _bare_labels = st.sampled_from(
-    ["password: ", "**Password:** ", "**Password**: ", "`password`: ", "password := "]
+    ["password: ", "password=", "**Password:** ", "**Password**: ", "`password`: "]
 )
 _quoted_labels = st.sampled_from(
     ["password=", "password := ", "password => ", "'password' => ", "**Password:** "]
 )
+# After a Markdown label or an operator, a bare word is prose or a variable name.
+_signed_passwords = passwords.filter(lambda text: re.search(r"[0-9!@#$%^~]", text))
 
 
-@given(label=_bare_labels, password=passwords)
+@given(label=_bare_labels, password=_signed_passwords)
 def test_redaction_removes_the_whole_bare_password(label: str, password: str) -> None:
     assert redact_secrets(f"{label}{password}") == f"{label}[REDACTED]"
+
+
+@given(
+    label=st.sampled_from(["password:=", "password=>", "'password'=>"]),
+    quote=st.sampled_from(["", "'", '"']),
+    password=_signed_passwords,
+)
+def test_redaction_removes_a_password_right_after_an_operator(
+    label: str, quote: str, password: str
+) -> None:
+    assert re.fullmatch(
+        rf"{re.escape(label[:-1])}[=>]?\[REDACTED\]{quote}?",
+        redact_secrets(f"{label}{quote}{password}{quote}"),
+    )
 
 
 @given(label=_quoted_labels, password=passwords)
@@ -152,7 +168,7 @@ def test_redaction_removes_the_whole_quoted_password(label: str, password: str) 
 
 
 # Closing punctuation can end a value when another field follows it.
-_unpunctuated = passwords.filter(lambda text: not re.search(r"[,;&|)\]}]", text))
+_unpunctuated = _signed_passwords.filter(lambda text: not re.search(r"[,;&|)\]}]", text))
 
 
 @given(
