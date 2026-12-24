@@ -453,6 +453,7 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
         (r"| Password | fake\|fake1234 | bob |", "| Password | [REDACTED] | bob |"),
         # A shell default
         ("SECRET_KEY=${SECRET_KEY:-changeme1}", "SECRET_KEY=${SECRET_KEY:[REDACTED]}"),
+        ("PASSWORD=${DJANGO_PASSWORD:-changeme1}", "PASSWORD=${DJANGO_PASSWORD:[REDACTED]}"),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):
