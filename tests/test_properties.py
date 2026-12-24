@@ -239,15 +239,11 @@ def test_redaction_removes_a_password_in_a_table_cell(password: str) -> None:
     )
 
 
-# A word with a letter and a digit
-_words = st.text(alphabet=_ALNUM, min_size=8, max_size=80).filter(
-    lambda text: re.search("[A-Za-z]", text) and re.search("[0-9]", text)
-)
-
-
 @given(
     label=st.sampled_from(["The password is ", "api key was '", "login bob password ", "--token "]),
-    word=_words,
+    word=st.text(alphabet=_ALNUM, min_size=8, max_size=80).filter(
+        lambda text: re.search("[A-Za-z]", text) and re.search("[0-9]", text)
+    ),
     after=st.sampled_from(["", " and", ", user: bob", "' next", ").", "\n"]),
 )
 def test_redaction_removes_a_password_with_no_separator(label: str, word: str, after: str) -> None:

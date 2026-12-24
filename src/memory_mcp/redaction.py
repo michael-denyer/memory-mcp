@@ -27,6 +27,7 @@ _ANY_LABEL = rf"(?:{_LABEL}|{_KEY_LABEL})"
 _PWD = r"(?:(?i:(?<![A-Za-z])pwd)|(?<=[a-z])Pwd)"
 # JSON and dict literals quote the label, and JSON inside a string escapes that quote.
 _LABEL_QUOTE = r"\\?['\"]"
+_QUOTE = r"\\?['\"`]"
 _PLAIN_SEPARATOR = rf"(?:{_LABEL_QUOTE})?\s*[:=]"
 # Markdown puts bold, italics or backticks around a label. They close before or after the colon.
 _MARKUP = r"[*_`]{1,4}"
@@ -52,7 +53,7 @@ _ARGUMENT = rf"(?i:define|setenv)\(\s*['\"][\w.\-]{{0,60}}?{_ANY_LABEL}['\"]\s*,
 # | **Password:** |
 _CELL = rf"\|[ \t]*[*_`]{{0,4}}[\w \-]{{0,30}}?{_ANY_LABEL}[*_`:]{{0,5}}[ \t]*\|"
 # "password is", "password" and "--password", with a space where a separator would be
-_GAP = r"[ \t]+(?:(?:is|was)[ \t]+)?(?:\\?['\"`])?"
+_GAP = rf"[ \t]+(?:(?:is|was)[ \t]+)?(?:{_QUOTE})?"
 # <password> and <db:password type="x">
 _TAG = rf"<[\w.:\-]{{0,60}}?(?:{_ANY_LABEL}|{_PWD})(?:\s[^<>]{{0,200}})?>"
 
@@ -106,7 +107,6 @@ _PLAIN = r"[A-Za-z0-9_\-./+]"
 _SYMBOL = r"[!@#$%^~]"
 # A symbol or digit nearby. Rules that need one check this first, because it is cheap.
 _SIGN_AHEAD = rf"(?=\S{{0,64}}?(?:{_SYMBOL}|[0-9]))"
-_QUOTE = r"\\?['\"`]"
 
 # Where a bare value stops short of the next whitespace: at closing punctuation before whitespace or
 # another field, at an escaped newline before another field, at a second secret, and at a closing
@@ -296,7 +296,7 @@ _NOT_A_REFERENCE = (
 # {"name": "max_token", "value": 4096.5}
 _PAIR_SEPARATOR = rf"{_PAIRED}(?!\s*[0-9.]+{_VALUE_END}){_NOT_A_REFERENCE}"
 _KEY_SEPARATOR = (
-    rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}|{_PAIR_SEPARATOR}"
+    rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}"
     rf"|{_MARKDOWN}{_NOT_EMPTY}{_NOT_PROSE})"
 )
 # "pwd" is also the working directory, as in "PWD=/home/user1".
@@ -356,17 +356,17 @@ _LABELLED_SECRET = (
     r"(?=[_adepst\u017fADEPST])((?:"
     rf"{_UNDERSCORED}{_NOT_PROSE}"
     rf"|(?:{_ANY_LABEL}{_TYPED}|{_ARGUMENT})(?=\s*['\"]{_SIGN_AHEAD})"
-    rf"|{_LABEL}(?:(?!{_TYPED}\s*{_MARKER}){_LABEL_SEPARATOR}|{_PAIR_SEPARATOR})"
+    rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER}){_LABEL_SEPARATOR}"
     rf"|{_KEY_LABEL}{_KEY_SEPARATOR}"
-    rf"|{_PWD}{_KEY_SEPARATOR}{_NOT_A_PATH}"
+    rf"|{_ANY_LABEL}{_PAIR_SEPARATOR}"
+    rf"|{_PWD}(?:{_KEY_SEPARATOR}|{_PAIR_SEPARATOR}){_NOT_A_PATH}"
     rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}"
     rf"|(?!\s*(?:{_FIELD_NAME}|{_MESSAGE}))(?=\s*['\"]))"
     rf")\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 
-# After a gap, a secret is a whole word with a letter, and a digit or a symbol. The rule removes
-# that word and leaves the text around it. A bot token has a colon, and a long base64 key can have
-# slashes.
+# After a gap, a secret is a whole word with a letter, and a digit or a symbol. A bot token has a
+# colon, and a long base64 key can have slashes.
 _GAP_CHAR = r"(?:[A-Za-z0-9_\-+=!@#$%^&*~?]|\.(?=[A-Za-z0-9])|:(?=[A-Za-z0-9_\-]{20}))"
 _GAP_END = rf"(?=[.:)\]]{{0,3}}{_VALUE_END})"
 _GAP_WORD = (
