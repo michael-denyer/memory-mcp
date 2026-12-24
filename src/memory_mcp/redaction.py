@@ -394,7 +394,7 @@ _DESCRIPTION = (
     r"|_{0,2}+(?:[a-z]{1,20}+[0-9]{0,4}+[a-z]?+(?:_{1,2}+[a-z]{0,20}+[0-9]{0,4}+[a-z]?+){1,9}+"
     r"|[A-Z]{1,20}+[0-9]{0,4}+(?:_{1,2}+[A-Z]{0,20}+[0-9]{0,4}+){1,9}+)"
     # $env:PASSWORD2, %PASSWORD2%, bob2@example.com and user=service1
-    r"|\$[A-Za-z_]\w*+(?:[.:]\w++)*+|%[A-Za-z_]\w*+%"
+    r"|\$(?:[eE]nv:)?[A-Za-z_]\w*+|%[A-Z_][A-Z0-9_]*+%"
     r"|[\w.+\-]{1,40}@(?:[\w\-]{1,40}\.){1,4}[a-z]{2,6}|[A-Za-z_]{2,20}+=\S*+"
     rf"){_GAP_END}"
 )
@@ -405,20 +405,27 @@ _JOINED_NAME = (
     rf"[@*&]?(?=[A-Za-z_]|[0-9]{{1,4}}[.\-]){_NAME_PART}"
     rf"(?:(?:_{{1,2}}+|[.\-#$](?=[A-Za-z0-9])){_NAME_PART}){{1,9}}+{_GAP_END}"
 )
-# "token !=x", "token &&x" and "--password --verbose", but not "password is -x" or "password '-x'"
-_BEFORE_OPERATOR = rf"{_ANY_LABEL}[ \t]+(?:[=&?\-]|[!%^~*+]=)"
+# "token !=x", "token &&x", "--password --verbose", "-Password $config.Value" and
+# "Password password2 =", but not "password is -x" or "password '-x'"
+_BEFORE_CODE = (
+    rf"{_ANY_LABEL}[ \t]+(?:[=&?\-]|[!%^~*+]=|\$[A-Za-z_]\w*+(?:\.\w++)++{_GAP_END}"
+    r"|[A-Za-z_]\w*+[ \t]*=[ \t])"
+)
 # A label that starts a word, which "tiktoken" does not. The first part is the search aid of
 # _LABELLED_SECRET. In "Token nextToken2" the word is a name, so labels other than "password" need
-# "is" or "was" after them, or have to be a flag or the scheme of an Authorization header.
+# "is", "was" or a long key after them, or have to be a flag or the scheme in an Authorization
+# header.
+_LONG_KEY = r"(?=(?:[A-Za-z+/_\-]{0,64}[0-9]){3})[A-Za-z0-9+/_\-]{32}"
 _GAP_LABEL = (
     r"(?:(?=[aepst\u017fAEPST])(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
-    rf"(?=(?i:pass)|{_ANY_LABEL}[ \t]+(?:is|was)[ \t])|(?<![\w\-])--?[\w\-]{{0,40}}?"
+    rf"(?=(?i:pass)|{_ANY_LABEL}[ \t]+(?:(?:is|was)[ \t]|(?:{_QUOTE})?{_LONG_KEY}))"
+    r"|(?<![\w\-])--?[\w\-]{0,40}?"
     rf"|(?i:authorization)(?:{_LABEL_QUOTE})?[ \t]*[:=][ \t]*(?:{_QUOTE})?(?=(?i:token)[ \t]))"
 )
 _GAP_SECRET = (
     rf"({_GAP_LABEL}"
-    rf"(?!{_BEFORE_OPERATOR})(?:(?=(?i:pass))|(?!{_ANY_LABEL}{_GAP}{_JOINED_NAME}))"
-    rf"{_ANY_LABEL}{_GAP})(?!{_DESCRIPTION}){_GAP_WORD}(?![ \t]*=[ \t])"
+    rf"(?!{_BEFORE_CODE})(?:(?=(?i:pass))|(?!{_ANY_LABEL}{_GAP}{_JOINED_NAME}))"
+    rf"{_ANY_LABEL}{_GAP})(?!{_DESCRIPTION}){_GAP_WORD}"
 )
 # The value of an XML element goes up to the closing tag. ${user.home}/.ssh/key is a reference.
 _TAG_CHAR = r"[^\s<>]"

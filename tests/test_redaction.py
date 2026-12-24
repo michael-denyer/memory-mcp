@@ -285,6 +285,13 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("mysql --password '-Xk9fake1234'", "mysql --password '[REDACTED]'"),
         ("gh login --github-token fakefake1234", "gh login --github-token [REDACTED]"),
         ("-H 'Authorization: Token fakefake1234'", "-H 'Authorization: Token [REDACTED]'"),
+        ("password is $ecret.Word99", "password is [REDACTED]"),
+        ("password is fakefake1234 = done", "password is [REDACTED] = done"),
+        (
+            "aws configure set aws_secret_access_key fakeFAKE/12+fakeFAKE/12+fakeFAKE/12+fake",
+            "aws configure set aws_secret_access_key [REDACTED]",
+        ),
+        ("API key fake0123fake4567fake89abfakefake", "API key [REDACTED]"),
         ('{"authorization": "token fakefake1234"}', '{"authorization": "token [REDACTED]"}'),
         (
             "The token is eyJfakefake.eyJfakefake1234._fakeFAKE1234",
@@ -303,6 +310,7 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         # XML elements
         ("<password>fakefake1234</password>", "<password>[REDACTED]</password>"),
         ("<client-secret>Fak3P@ss</client-secret>", "<client-secret>[REDACTED]</client-secret>"),
+        ("<password>$ecret.Word99</password>", "<password>[REDACTED]</password>"),
         (
             "<db:Password a='b'>Tom&amp;Jerry99</db:Password>",
             "<db:Password a='b'>[REDACTED]</db:Password>",
@@ -852,6 +860,7 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "Password password2 = readPassword();",
         "func Sign(privateKey Ed25519PrivateKey, msg []byte) error {",
         'secret "default-token-x7k2p" not found',
+        "kubectl get secret payments-prod-db-credentials-2024-01-15-abcdef12",
         "per-token GPT-4-32K price",
         "The password is UTF-16LE encoded before hashing.",
         "The password is SCRAM-SHA-256 hashed.",
