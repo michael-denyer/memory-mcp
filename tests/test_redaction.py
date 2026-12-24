@@ -285,6 +285,7 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("mysql --password '-Xk9fake1234'", "mysql --password '[REDACTED]'"),
         ("gh login --github-token fakefake1234", "gh login --github-token [REDACTED]"),
         ("-H 'Authorization: Token fakefake1234'", "-H 'Authorization: Token [REDACTED]'"),
+        ("mysql --password ZmFrZWZha2Ux= -u bob", "mysql --password [REDACTED] -u bob"),
         ("password is $ecret.Word99", "password is [REDACTED]"),
         ("password is fakefake1234 = done", "password is [REDACTED] = done"),
         (

@@ -19,10 +19,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its label.
 - Redact a secret stored as a pair of `name` and `value` fields, as in Kubernetes, ECS and Terraform
   (`{"name": "SECRET_KEY", "value": "..."}`, or `name:` and `value:` on two lines).
-- Redact a secret that follows its label with no separator, as in `The password is ...`,
-  `--password ...` on a command line, or `password ...` in a `.netrc` file or SQL statement. Text
-  such as `the token is base64-encoded` is unchanged.
-- Redact a secret in an XML element, such as `<password>...</password>`.
+- Redact a random-looking word that follows its label with no separator, as in
+  `The password is ...`, `--password ...` on a command line, `Authorization: Token ...`, or
+  `password ...` in a `.netrc` file or SQL statement. Text such as `the token is base64-encoded` and
+  code such as `Token nextToken2 = ...` are unchanged.
+- Redact a random-looking value in an XML element, such as `<password>...</password>`.
 - Redact the whole of an unquoted value on a `NAME=value` or `NAME: value` line, even when it
   contains `&`, `)` or `=`, as a Django key can.
 - Redact a quoted secret after a label with a type, such as `password: str = "..."` or

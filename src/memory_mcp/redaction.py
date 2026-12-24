@@ -409,7 +409,7 @@ _JOINED_NAME = (
 # "Password password2 =", but not "password is -x" or "password '-x'"
 _BEFORE_CODE = (
     rf"{_ANY_LABEL}[ \t]+(?:[=&?\-]|[!%^~*+]=|\$[A-Za-z_]\w*+(?:\.\w++)++{_GAP_END}"
-    r"|[A-Za-z_]\w*+[ \t]*=[ \t])"
+    r"|[A-Za-z_]\w*+[ \t]+=[ \t])"
 )
 # A label that starts a word, which "tiktoken" does not. The first part is the search aid of
 # _LABELLED_SECRET. In "Token nextToken2" the word is a name, so labels other than "password" need
