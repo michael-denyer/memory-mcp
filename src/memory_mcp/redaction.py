@@ -177,15 +177,19 @@ _NOT_A_NAME = rf"(?=\s*(?:{_QUOTE}|{_SIGN}))"
 _NOT_PROSE = rf"(?=\s*(?:['\"]|{_SIGN}))"
 # parse(token), !token.has(1), $this->hash(1), &oauth2.Token{}, tokens[0] and `Bearer ${token}`. A
 # letter or digit after the closing bracket, or before a symbol other than "!=", marks a password.
+# So does a bracket that does not close on its line, unless the line ends right after it.
 _CODE = (
     r"(?:(?:[!&]{0,2}|\$(?=\w+->))[A-Za-z_]\w*+(?:(?:\.|::|->)[A-Za-z_]\w*+)*+"
-    rf"[(\[{{](?!\S{{0,64}}?\w{_SYMBOL}(?!=)|[^\s()\[\]{{}}]*[)\]}}]\w)|`[^`\r\n]{{0,80}}\$\{{)"
+    rf"[(\[{{](?!\S{{0,64}}?\w{_SYMBOL}(?!=)|[^\s()\[\]{{}}]*[)\]}}]\w)"
+    r"(?=[^)\]}\r\n]{0,200}[)\]}]|[ \t]*(?:[\r\n]|\Z))|`[^`\r\n]{0,80}\$\{)"
 )
+# With underscores on both sides, a label is Markdown and not a variable name.
+_UNDERSCORED = rf"(?<![A-Za-z0-9_])_{{1,4}}{_LABEL}_{{1,4}}\s*[:=]"
 # The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
 # the start of the value, which catches a short secret with no space before it.
 _LABELLED_SECRET = (
-    rf"({_LABEL}(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}|{_MARKDOWN}{_NOT_PROSE}"
-    rf"|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])\s*)"
+    rf"((?:{_UNDERSCORED}{_NOT_PROSE}|{_LABEL}(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}"
+    rf"|{_MARKDOWN}{_NOT_PROSE}|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=]))\s*)"
     rf"(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 

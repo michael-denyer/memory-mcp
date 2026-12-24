@@ -122,6 +122,12 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("password => Pa(ss)w0rd12", "password => [REDACTED]"),
         ("password => S3cret[9!kLm$2", "password => [REDACTED]"),
         ("password := Tr0ub4dor(&3xyz!", "password := [REDACTED]"),
+        # A bracket that never closes is not a call
+        ("__Password__: Tr0ub4dor(3xyz", "__Password__: [REDACTED]"),
+        ("- _Password_: Tr0ub4dor(3xyz)", "- _Password_: [REDACTED]"),
+        ("__Password__ = S3cret99[kLm2]", "__Password__ = [REDACTED]"),
+        ("password_: S3cret99[kLm2", "password_: [REDACTED]"),
+        ("password := Tr0ub4dor(3xyz", "password := [REDACTED]"),
         ("['password' => 'fakefake1234']", "['password' => [REDACTED]]"),
         ("'password' => 'fakefakefake'", "'password' => [REDACTED]"),
         ('{:password=>"fakefake1234"}', "{:password=>[REDACTED]}"),
@@ -423,6 +429,7 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "token_: Iterator[Token]",
         "token_: Iterator[Token2]",
         "token_ = parse_token(raw, 2)",
+        "token := sign(\n    key2,\n)",
         "password:**required**",
         "the **token**, or `token`, is optional",
         # Slugs and file names that contain a token prefix
