@@ -289,6 +289,7 @@ def test_redaction_removes_a_password_next_to_a_provider_token(
 @example(text='passwd:password:"fakefake')
 @example(text='passwd:"password:"fakefake""')
 @example(text='password = os.environ["KEY1"]')
+@example(text="access_key:'pwd='fakefake1'0")
 def test_redaction_is_idempotent(text: str) -> None:
     once = redact_secrets(text)
     assert redact_secrets(once) == once

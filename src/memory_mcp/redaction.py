@@ -63,7 +63,7 @@ SENSITIVE_PATTERNS = (
     rf"{_PWD}(?:{_SEPARATOR}|{_PAIRED})",
     _ARGUMENT,
     _CELL,
-    rf"{_ANY_LABEL}{_GAP}(?=\S{{0,64}}?[0-9])\S{{8}}",
+    rf"{_ANY_LABEL}{_GAP}(?=\S{{0,64}}?(?:[0-9]|\w[!$%^~*]\w))\S{{8}}",
     _TAG,
     # Connection strings with credentials
     r"://[^:/\s]+:[^@\s/]+@",  # user:pass@host in URLs
@@ -129,6 +129,7 @@ def _next_secret(label: str, separator: str) -> str:
     """Match the start of a second secret, with ``separator`` after its ``label``."""
     return (
         rf"(?:{label}{separator}(?:\s*(?:{_QUOTE}{_OPENS}|{_MARKER})|\s+\S{{8}})"
+        rf"|{_PWD}{separator}\s*{_MARKER}"
         rf"|(?i:bearer)\s+(?:[\w.\-]{{20}}|{_MARKER})|:{_MARKER}@)"
     )
 
@@ -363,14 +364,16 @@ _LABELLED_SECRET = (
     rf")\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 
-# After a gap, a secret is a whole word with a letter and a digit. The rule removes that word and
-# leaves the text around it. An AWS key has 40 characters and can contain a slash.
-_GAP_CHAR = r"(?:[A-Za-z0-9_\-+=!@#$%^&*~?]|\.(?=[A-Za-z0-9]))"
+# After a gap, a secret is a whole word with a letter, and a digit or a symbol. The rule removes
+# that word and leaves the text around it. A bot token has a colon, and a long base64 key can have
+# slashes.
+_GAP_CHAR = r"(?:[A-Za-z0-9_\-+=!@#$%^&*~?]|\.(?=[A-Za-z0-9])|:(?=[A-Za-z0-9_\-]{20}))"
 _GAP_END = rf"(?=[.:)\]]{{0,3}}{_VALUE_END})"
 _GAP_WORD = (
-    rf"(?:(?={_GAP_CHAR}{{0,64}}?[0-9])(?={_GAP_CHAR}{{0,64}}?[A-Za-z]){_GAP_CHAR}{{8,}}+"
-    r"|(?=[A-Za-z+/]{0,39}[0-9])(?=[A-Z0-9+/]{0,39}[a-z])(?=[a-z0-9+/]{0,39}[A-Z])"
-    rf"[A-Za-z0-9+/]{{40}}(?![A-Za-z0-9+/=])){_GAP_END}"
+    rf"(?:(?={_GAP_CHAR}{{0,64}}?(?:[0-9]|\w[!$%^~*]\w))(?={_GAP_CHAR}{{0,64}}?[A-Za-z])"
+    rf"{_GAP_CHAR}{{8,}}+"
+    r"|(?=[A-Za-z+/]{0,64}[0-9])(?=[A-Z0-9+/]{0,64}[a-z])(?=[a-z0-9+/]{0,64}[A-Z])"
+    rf"[A-Za-z0-9+/]{{40,}}+={{0,2}}){_GAP_END}"
 )
 _DESCRIPTION = (
     rf"(?:{_ALGORITHM}|{_FILE}|(?i:base[0-9]{{2}}(?:url)?|curve25519)"
@@ -388,8 +391,8 @@ _DESCRIPTION = (
 # like that is the password.
 _NAME_PART = r"[A-Za-z]{0,40}+[0-9]{0,5}+[a-z]{0,3}+"
 _JOINED_NAME = (
-    rf"[@*&]?(?=[A-Za-z_]|[0-9]{{1,4}}[.\-]){_NAME_PART}(?:[_.\-#$]{{1,2}}+{_NAME_PART}){{1,9}}+"
-    rf"{_GAP_END}"
+    rf"[@*&]?(?=[A-Za-z_]|[0-9]{{1,4}}[.\-]){_NAME_PART}"
+    rf"(?:(?:_{{1,2}}+|[.\-#$](?=[A-Za-z0-9])){_NAME_PART}){{1,9}}+{_GAP_END}"
 )
 # The first line is the search aid of _LABELLED_SECRET. The label starts a word, which "tiktoken"
 # does not.

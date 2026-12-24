@@ -274,6 +274,13 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
             "secret access key is fakeFAKEfake/FAKE+fakeFAKEfakeFAKEfa1234",
             "secret access key is [REDACTED]",
         ),
+        (
+            "the encryption key is fakeFAKE/12+fakeFAKE/12+fakeFAKE/12+fakeFAK=",
+            "the encryption key is [REDACTED]",
+        ),
+        ("The bot token is 123456789:AAfake_fakeFAKEfakeFAKE", "The bot token is [REDACTED]"),
+        ("API key is Winter2024#", "API key is [REDACTED]"),
+        ("password is Fake!pass$aa", "password is [REDACTED]"),
         ("password fakefake1234", "password [REDACTED]"),
         (
             "machine db1 login bob password fake1234fake",
@@ -825,6 +832,8 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "docker build --secret id=token2,src=/tmp/token2 .",
         "--private-key /home/user1/key2",
         "--private-key key2.pem",
+        "send the token localhost:8080 returns",
+        "the token python:3.12-slim",
         "f'{token!r} token {token2!r}'",
         # XML and JSX elements that hold no secret
         "<password>required</password>",
