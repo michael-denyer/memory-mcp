@@ -149,7 +149,7 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ('password:="abc123"', 'password:[REDACTED]"'),
         ("password:=abc1234", "password:[REDACTED]"),
         ("password:=1,000,000", "password:[REDACTED]"),
-        # Labels that end in "key" or "phrase", as in Django and AWS settings
+        # Key, passphrase and pwd labels, as in Django and AWS settings
         ("SECRET_KEY=fakefake1234", "SECRET_KEY=[REDACTED]"),
         ("SECRET_KEY = 'django-insecure-fake1234'", "SECRET_KEY = [REDACTED]"),
         ("SECRET_KEY = 'fakefakefake'", "SECRET_KEY = [REDACTED]"),
@@ -169,6 +169,8 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("Passphrase: P@ssw0rd!2024", "Passphrase: [REDACTED]"),
         ("Passphrase: @Fakefake123", "Passphrase: [REDACTED]"),
         ("passcode = 'fakefake1234'", "passcode = [REDACTED]"),
+        ("passphrase: fake.123.fake", "passphrase: [REDACTED]"),
+        ("passcode = 123_456_789", "passcode = [REDACTED]"),
         ("ENCRYPTION_KEY=fakefake1234", "ENCRYPTION_KEY=[REDACTED]"),
         ("Passwords: P@ssw0rd!2024", "Passwords: [REDACTED]"),
         ('secret_key := "fakefake1234"', "secret_key := [REDACTED]"),
@@ -181,9 +183,9 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("SECRET_KEY=fake1&ab=cd)ef=#(gh)", "SECRET_KEY=[REDACTED]"),
         ("SECRET_KEY==fake1^(ab*)cd", "SECRET_KEY=[REDACTED]"),
         ("  SECRET_KEY: fake1&ab=cd)ef=#(gh)", "  SECRET_KEY: [REDACTED]"),
+        ("  - SECRET_KEY=fake1&ab=cd)ef", "  - SECRET_KEY=[REDACTED]"),
         ("export DB_PASSWORD=fake1&ab=cd)ef", "export DB_PASSWORD=[REDACTED]"),
         ("SECRET_KEY=fake1&ab=cd)ef\r\nDEBUG=1\r\n", "SECRET_KEY=[REDACTED]\r\nDEBUG=1\r\n"),
-        ("| password | fakefake1234 |\r\n| x |", "| password | [REDACTED] |\r\n| x |"),
         # A quoted passphrase of plain words
         ("'password' => 'correct horse battery staple'", "'password' => [REDACTED]"),
         ('Passphrase: "correct horse battery staple"', "Passphrase: [REDACTED]"),
@@ -193,6 +195,7 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ('password: Optional[str] = "P@ssw0rd!"', "password: Optional[str] = [REDACTED]"),
         ('const apiKey: string = "fakefake1234";', "const apiKey: string = [REDACTED];"),
         ('const TOKEN: &str = "fakefake1234";', "const TOKEN: &str = [REDACTED];"),
+        ('const TOKEN: &\'static str = "fakefake1234";', "const TOKEN: &'static str = [REDACTED];"),
         ('var password string = "fakefake1234"', "var password string = [REDACTED]"),
         # Subscripts, and the output of print_r
         ("$config['api_key'] = 'fakefake1234';", "$config['api_key'] = [REDACTED];"),
@@ -207,6 +210,8 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         # Table cells
         ("| **Password:** | Fak3P@ssw0rd! |", "| **Password:** | [REDACTED] |"),
         ("| password | fakefake1234 |", "| password | [REDACTED] |"),
+        ("| password | Fake1{[}$Fake1 |", "| password | [REDACTED] |"),
+        ("| password | fakefake1234 |\r\n| x |", "| password | [REDACTED] |\r\n| x |"),
         ("| bob | API key | `fakefake1234` | x |", "| bob | API key | [REDACTED] | x |"),
     ],
 )
@@ -539,6 +544,11 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}",
         "AWS_SECRET_ACCESS_KEY=YOUR_SECRET_ACCESS_KEY",
         "if secret_key == other_key_2:",
+        "secret_key=>user2.secret_key",
+        'secret_key = "s3_secret_key"',
+        "ACCESS_KEY = 'aws_access_key_id'",
+        'access_key: "AWS_ACCESS_KEY_ID"',
+        "SECRET_KEY=get_random_v2(50)",
         "secret_key => user2.secret_key",
         "The API key: see the docs",
         "**API Key:** Required. Must be at least 12 characters.",
@@ -559,6 +569,12 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "ids[token] = vocab_2[token]",
         "config['password'] = $_POST['password'];",
         'if config["password"] == other["password"]:',
+        "pwd = 'fixturedir'",
+        'params["token"] = "oauth2_token"',
+        "[password] => user_2.password",
+        "| Secret key | `S3_SECRET_KEY_2` | settings.s3_key |",
+        "| token | parse(token2) | x |",
+        "| password | required | yes |",
         "define('TEXT_PASSWORD', 'Password');",
         "FIELDS = ('password', 'username')",
         "| password | varchar(255) | no |",
@@ -578,6 +594,13 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
 )
 def test_ordinary_text_is_unchanged(text):
     assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text", ['if config["password"] == other:', "if password string == other:"]
+)
+def test_comparison_with_a_variable_is_not_flagged(text):
+    assert may_contain_secrets(text) is False
 
 
 @pytest.mark.parametrize("text", ["password=" + "x" * 2**20, 'password="' + "x" * 2**20 + '"'])

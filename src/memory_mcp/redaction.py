@@ -23,6 +23,7 @@ _KEY_LABEL = (
     r"|pass[ _-]?phrase|passcode|passwords)"
 )
 _ANY_LABEL = rf"(?:{_LABEL}|{_KEY_LABEL})"
+# pwd, DB_PWD and userPwd
 _PWD = r"(?:(?i:(?<![A-Za-z])pwd)|(?<=[a-z])Pwd)"
 # JSON and dict literals quote the label, and JSON inside a string escapes that quote.
 _LABEL_QUOTE = r"\\?['\"]"
@@ -104,10 +105,7 @@ _CLOSER = r"[,;&|)\]}'\"`]"
 _MARKER = r"\[(?:[A-Z_]+_)?REDACTED\]"
 # A Markdown field name is left out, because its markup could be part of a password.
 _FIELD = r"(?:[\w.\-]{1,40}|[A-Z][a-z]{1,20}(?: (?:[A-Z]\w{0,20}|id)){1,3})"  # Initial Catalog
-_NEXT_FIELD = (
-    rf"(?:{_FIELD}{_PLAIN_SEPARATOR}"
-    r"|(?i:bearer)\s)"
-)
+_NEXT_FIELD = rf"(?:{_FIELD}{_PLAIN_SEPARATOR}|(?i:bearer)\s)"
 _CLOSING = rf"{_CLOSER}{{1,9}}(?:\s|\Z|{_NEXT_FIELD})"
 _FIELD_END = rf"{_CLOSING}|(?:\\[nrt]){{1,4}}{_NEXT_FIELD}|</[A-Za-z]"
 # What follows a quote that opens a value. Anything else follows a closing quote.
@@ -127,8 +125,8 @@ _BARE_CHAR = rf"(?:(?!{_FIELD_END}|{_NEXT_SECRET})\S)"
 _BRACKETED = r"\([^\s()]*\)|\[[^\s\[\]]*\]"
 
 # A bare value stops at any label, but the checks for a secret read on through a Markdown label, one
-# with an operator, or one that ends in "key". Otherwise a short value that touches such a label
-# would be kept.
+# with an operator, or one from _KEY_LABEL. Otherwise a short value that touches such a label would
+# be kept.
 _CHECK_STOP = rf"(?:{_FIELD_END}|{_next_secret(_LABEL, _PLAIN_SEPARATOR)})"
 _CHECKED_CHAR = rf"(?:(?!{_CHECK_STOP})\S)"
 _VALUE_END = rf"(?:[\\'\"`]|\s|\Z|{_CHECK_STOP})"
@@ -222,7 +220,7 @@ _WORD = r"[A-Za-z]{0,30}[0-9]{0,3}"
 _MORE_WORDS = rf"(?:(?:_|(?:\.|->|::)(?=[A-Za-z_])){_WORD}){{1,9}}"
 _NAME = rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}){_VALUE_END}"
 # "client_secret", as in a list of fields
-_FIELD_NAME = rf"{_QUOTE}(?:\w{{0,60}}_)?{_ANY_LABEL}{_QUOTE}"
+_FIELD_NAME = rf"{_QUOTE}(?:\w{{0,60}}_)?{_ANY_LABEL}(?:_?[Ii][Dd])?{_QUOTE}"
 _ADDRESS = rf"{_QUOTE}?(?:arn:|<https?:)"
 _NOT_A_REFERENCE = rf"(?!\s*(?:{_CODE}|{_NAME}|{_FIELD_NAME}|{_ADDRESS})){_NOT_A_NAME}"
 _KEY_SEPARATOR = (
@@ -232,8 +230,8 @@ _KEY_SEPARATOR = (
 _NOT_A_PATH = rf"(?=\s*['\"]?{_SIGN_AHEAD}[^\s'\"`/\\]{{8}})"
 # The rest of a table row: a value of one word with a letter, then a "|" at the end of the line
 _CELL_VALUE = (
-    rf"(?![ \t]*`?(?:{_CODE}|{_NAME}))(?=[ \t]*[^\s|]*[A-Za-z])"
-    rf"(?=[ \t]*{_SIGN_AHEAD}[^\s|]+[ \t]*\|(?:[^\r\n]{{0,400}}\|)?[ \t]*\r?(?m:$))"
+    rf"(?=[ \t]*(?!`?{_NAME})(?=[^\s|]*[A-Za-z]){_SIGN_AHEAD}"
+    r"[^\s|]+[ \t]*\|(?:[^\r\n]{0,400}\|)?[ \t]*\r?(?m:$))"
 )
 # With underscores on both sides, a label is Markdown and not a variable name.
 _UNDERSCORED = rf"(?<![A-Za-z0-9_])_{{1,4}}{_ANY_LABEL}_{{1,4}}\s*[:=]"
@@ -245,19 +243,25 @@ _ENV_LINE = (
     rf"(?!{_CODE}|(?<=\s){_NAME}|{_NOT_SECRET}){_SIGN_AHEAD}"
     r"[\w\-./+!@#$%^~&*()=]{8,}(?=[ \t]*\r?$)"
 )
-# After _LABEL, the last two forms are tried even where an operator matched. They read the end of
-# "=>" or ":=" as the start of the value, which catches a short secret with no space before it. The
-# first line has every character that a form can start with, which makes the search much faster.
+# The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
+# the start of the value, which catches a short secret with no space before it.
+_LABEL_SEPARATOR = (
+    rf"(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}|{_MARKDOWN}{_NOT_PROSE}"
+    rf"|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])"
+)
+# The first line has every character that a form can start with, which makes the search much faster.
+# Each line after it is one form of label and separator. In "password: SecretStr = [REDACTED]", the
+# type is not a value.
 _LABELLED_SECRET = (
-    r"(?=[_|adepstADEPST])"
-    rf"((?:{_UNDERSCORED}{_NOT_PROSE}|{_ANY_LABEL}{_TYPED}(?=\s*['\"]{_SIGN_AHEAD})"
-    rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER})(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}"
-    rf"|{_MARKDOWN}{_NOT_PROSE}|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])"
-    rf"|{_KEY_LABEL}{_KEY_SEPARATOR}|{_PWD}{_KEY_SEPARATOR}{_NOT_A_PATH}"
+    r"(?=[_|adepstADEPST])((?:"
+    rf"{_UNDERSCORED}{_NOT_PROSE}"
+    rf"|(?:{_ANY_LABEL}{_TYPED}|{_ARGUMENT})(?=\s*['\"]{_SIGN_AHEAD})"
+    rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER}){_LABEL_SEPARATOR}"
+    rf"|{_KEY_LABEL}{_KEY_SEPARATOR}"
+    rf"|{_PWD}{_KEY_SEPARATOR}{_NOT_A_PATH}"
     rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}|(?!\s*{_FIELD_NAME})(?=\s*['\"]))"
-    rf"|{_ARGUMENT}(?=\s*['\"]{_SIGN_AHEAD})"
-    rf"|{_CELL}{_CELL_VALUE})\s*)"
-    rf"(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
+    rf"|{_CELL}{_CELL_VALUE}"
+    rf")\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 
 # Redaction patterns: (compiled_regex, replacement)
