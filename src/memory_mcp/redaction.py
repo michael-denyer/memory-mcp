@@ -51,6 +51,8 @@ _PAIRED = (
 _ARGUMENT = rf"(?i:define|setenv)\(\s*['\"][\w.\-]{{0,60}}?{_ANY_LABEL}['\"]\s*,"
 # | **Password:** |
 _CELL = rf"\|[ \t]*[*_`]{{0,4}}[\w \-]{{0,30}}?{_ANY_LABEL}[*_`:]{{0,5}}[ \t]*\|"
+# "password is", "password" and "--password", with a space where a separator would be
+_GAP = r"[ \t]+(?:(?:is|was)[ \t]+)?(?:\\?['\"`])?"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
@@ -59,6 +61,7 @@ SENSITIVE_PATTERNS = (
     rf"{_PWD}(?:{_SEPARATOR}|{_PAIRED})",
     _ARGUMENT,
     _CELL,
+    rf"{_ANY_LABEL}{_GAP}(?=\S{{0,64}}?[0-9])\S{{8}}",
     # Connection strings with credentials
     r"://[^:/\s]+:[^@\s/]+@",  # user:pass@host in URLs
     r"mongodb\+srv://.*:.*@",
@@ -357,6 +360,42 @@ _LABELLED_SECRET = (
     rf")\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 
+# After a gap, a secret is a whole word with a letter and a digit. The rule removes that word and
+# leaves the text around it. An AWS key has 40 characters and can contain a slash.
+_GAP_CHAR = r"(?:[A-Za-z0-9_\-+=!@#$%^&*~?]|\.(?=[A-Za-z0-9]))"
+_GAP_END = rf"(?=[.:)\]]{{0,3}}{_VALUE_END})"
+_GAP_WORD = (
+    rf"(?:(?={_GAP_CHAR}{{0,64}}?[0-9])(?={_GAP_CHAR}{{0,64}}?[A-Za-z]){_GAP_CHAR}{{8,}}+"
+    r"|(?=[A-Za-z+/]{0,39}[0-9])(?=[A-Z0-9+/]{0,39}[a-z])(?=[a-z0-9+/]{0,39}[A-Z])"
+    rf"[A-Za-z0-9+/]{{40}}(?![A-Za-z0-9+/=])){_GAP_END}"
+)
+_DESCRIPTION = (
+    rf"(?:{_ALGORITHM}|{_FILE}|(?i:base[0-9]{{2}}(?:url)?|curve25519)"
+    # base64-encoded, 32-character, v1.2.3-beta4 and OAuth2.0
+    r"|[A-Za-z]{0,10}+[0-9]{1,4}+[a-z]{0,3}+(?:-[a-z]{2,20}+){1,4}+"
+    r"|[A-Za-z]{0,12}+[0-9]{1,4}+(?:\.[0-9]{1,4}+)++[\w.\-]{0,40}+"
+    # cl100k_base and __STEP_2__
+    r"|_{0,2}+(?:[a-z]{1,20}+[0-9]{0,4}+[a-z]?+(?:_{1,2}+[a-z]{0,20}+[0-9]{0,4}+[a-z]?+){1,9}+"
+    r"|[A-Z]{1,20}+[0-9]{0,4}+(?:_{1,2}+[A-Z]{0,20}+[0-9]{0,4}+){1,9}+)"
+    # $Password2, bob2@example.com and user=service1
+    r"|\$[A-Za-z_]\w*+|[\w.+\-]{1,40}@(?:[\w\-]{1,40}\.){1,4}[a-z]{2,6}|[A-Za-z_]{2,20}+=\S*+"
+    rf"){_GAP_END}"
+)
+# prod-db-2, ERC-1155, gpt-4o-mini, com.example.v1#Name and *oauth2.Token. After "password", a word
+# like that is the password.
+_NAME_PART = r"[A-Za-z]{0,40}+[0-9]{0,5}+[a-z]{0,3}+"
+_JOINED_NAME = (
+    rf"[@*&]?(?=[A-Za-z_]|[0-9]{{1,4}}[.\-]){_NAME_PART}(?:[_.\-#$]{{1,2}}+{_NAME_PART}){{1,9}}+"
+    rf"{_GAP_END}"
+)
+# The first line is the search aid of _LABELLED_SECRET. The label starts a word, which "tiktoken"
+# does not.
+_GAP_SECRET = (
+    r"((?=[aepst\u017fAEPST])(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
+    rf"(?:(?=(?i:pass))|(?!{_ANY_LABEL}{_GAP}{_JOINED_NAME})){_ANY_LABEL}{_GAP})"
+    rf"(?!{_DESCRIPTION}){_GAP_WORD}"
+)
+
 # Redaction patterns: (compiled_regex, replacement)
 # Compiled at import time so concurrent writers share an immutable tuple.
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
@@ -406,6 +445,8 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"(://[^:/\s]+:)[^@\s/]+(@)", re.IGNORECASE, r"\1[REDACTED]\2"),
         # Bearer tokens
         (r"(bearer\s+)[A-Za-z0-9\-_.]{20,}", re.IGNORECASE, r"\1[REDACTED]"),
+        # Last, so that it only adds to what the rules above remove
+        (_GAP_SECRET, 0, r"\1[REDACTED]"),
     )
 )
 

@@ -264,6 +264,25 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
             'name  = "auth.password"\n  value = [REDACTED]',
         ),
         ("{key: token, value: 'fakefakefake'}", "{key: token, value: [REDACTED]}"),
+        # No separator, as in a sentence, a .netrc file, SQL or a command line
+        ("The password is fakefake1234.", "The password is [REDACTED]."),
+        ("the password was 'P@ssw0rd!2024'", "the password was '[REDACTED]'"),
+        ("password is Winter-2024", "password is [REDACTED]"),
+        ("The API key is `fakefake1234`", "The API key is `[REDACTED]`"),
+        ("clientSecret is fakefake1234", "clientSecret is [REDACTED]"),
+        (
+            "secret access key is fakeFAKEfake/FAKE+fakeFAKEfakeFAKEfa1234",
+            "secret access key is [REDACTED]",
+        ),
+        ("password fakefake1234", "password [REDACTED]"),
+        (
+            "machine db1 login bob password fake1234fake",
+            "machine db1 login bob password [REDACTED]",
+        ),
+        ("CREATE USER bob PASSWORD 'fakefake1234';", "CREATE USER bob PASSWORD '[REDACTED]';"),
+        ("mysql --password fakefake1234", "mysql --password [REDACTED]"),
+        ('login --db-password "P@ssw0rd!2024"', 'login --db-password "[REDACTED]"'),
+        ("Connect-Db -Password fakefake1234", "Connect-Db -Password [REDACTED]"),
     ],
 )
 def test_labelled_secret_is_redacted_whole(text, expected):
@@ -450,6 +469,19 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
             "- name: TOKEN\n  value: fakefake1234\n- name: PASSWORD\n  value: fakefake5678",
             "- name: TOKEN\n  value: [REDACTED]\n- name: PASSWORD\n  value: [REDACTED]",
         ),
+        # Two secrets with no separator before one or both
+        (
+            "password is fakefake1234 and token is fakefake5678",
+            "password is [REDACTED] and token is [REDACTED]",
+        ),
+        (
+            "--password fakefake1234 --token fakefake5678",
+            "--password [REDACTED] --token [REDACTED]",
+        ),
+        (
+            "password is fakefake1234, token: fakefake5678",
+            "password is [REDACTED], token: [REDACTED]",
+        ),
     ],
 )
 def test_neighbouring_text_does_not_shield_a_secret(text, expected):
@@ -530,6 +562,22 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
             "{name: TOKEN, value: fakefake1234}, {name: HOST, value: db1.example.com}",
             "{name: TOKEN, value: [REDACTED]}, {name: HOST, value: db1.example.com}",
         ),
+        # Only the word is removed when no separator comes before it
+        (
+            "mysql --password fakefake1234 --host db1.example.com",
+            "mysql --password [REDACTED] --host db1.example.com",
+        ),
+        (
+            "The password is fakefake1234, the user is service1",
+            "The password is [REDACTED], the user is service1",
+        ),
+        ("(password fakefake1234).", "(password [REDACTED])."),
+        (
+            '{"note":"password is fakefake1234","user":"bob"}',
+            '{"note":"password is [REDACTED]","user":"bob"}',
+        ),
+        (r"token is fakefake1234\nNext line", r"token is [REDACTED]\nNext line"),
+        ("password fakefake1234,user=bob", "password [REDACTED],user=bob"),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):
@@ -728,6 +776,35 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         '{"name": "cost_per_token", "value": 0.000015}',
         "check(token, value=parse(token2))",
         "def set(token, value: Optional[int32] = None):",
+        # Descriptions, names and versions after a label with no separator
+        "The password is required",
+        "The token is base64-encoded",
+        "The token is base64url.",
+        "The token is a 32-character string",
+        "The password is SHA256-hashed.",
+        "password PBKDF2-SHA256",
+        "private key secp256k1",
+        "API key v1.2.3-beta4",
+        "access token OAuth2.0",
+        "POST /token HTTP/1.1",
+        "The token is user_id2.",
+        "The secret is prod-db-2",
+        "the token ERC-1155",
+        "token gpt-4o-mini",
+        "tiktoken cl100k_base",
+        "tiktoken gpt2tokenizer",
+        "the deliberate token `__FROM_STEP_2__`",
+        "func parse(token *oauth2.Token) error {",
+        "/* secret com.example.s3.synthetic#GetMultipartUploadHeaderOutput */",
+        "token user=service1",
+        "send the secret to bob2@example.com",
+        "secret bob2@example.com",
+        "curl --token $TOKEN_2",
+        "Connect-Db -Password $Password2",
+        "docker build --secret id=token2,src=/tmp/token2 .",
+        "--private-key /home/user1/key2",
+        "--private-key key2.pem",
+        "f'{token!r} token {token2!r}'",
         # Slugs and file names that contain a token prefix
         "sk-learn-compatible-estimators",
         "sk-admin-panel-access-control-settings",
