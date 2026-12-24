@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import re
 
+# Token shapes shared by detection and redaction. The left boundary keeps out slugs such as
+# "task-proj-..." and "highs_and_lows_...".
+_OPENAI_SCOPED_KEY = r"(?<![A-Za-z0-9])sk-(?:proj|svcacct|service|admin)-[A-Za-z0-9_-]{20,}"
+# User, installation and refresh tokens. An installation token can be a JWT, which has dots.
+_GITHUB_APP_TOKEN = r"(?<![A-Za-z0-9])gh[usr]_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]"
+
+_LABEL = r"(?i:password|passwd|secret|token|api[_-]?key|auth[_-]?token|private[_-]?key)"
+_SEPARATOR = r"['\"]?\s*[:=]"  # JSON and dict literals quote the label
+
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
     # Credential keywords
-    r"password\s*[:=]",
-    r"passwd\s*[:=]",
-    r"secret\s*[:=]",
-    r"token\s*[:=]",
-    r"api[_-]?key\s*[:=]",
-    r"auth[_-]?token\s*[:=]",
-    r"private[_-]?key\s*[:=]",
-    r"encryption[_-]?key\s*[:=]",
+    _LABEL + _SEPARATOR,
+    r"encryption[_-]?key" + _SEPARATOR,
     # Connection strings with credentials
     r"://\w+:\w+@",  # user:pass@host in URLs
     r"mongodb\+srv://.*:.*@",
@@ -28,7 +31,10 @@ SENSITIVE_PATTERNS = (
     r"AIza[0-9A-Za-z_-]{35}",  # GCP API key
     # Provider tokens & private keys
     r"sk-ant-[A-Za-z0-9_-]{20,}",  # Anthropic API key
+    _OPENAI_SCOPED_KEY,
     r"github_pat_[A-Za-z0-9_]{20,}",  # GitHub fine-grained PAT
+    r"gh[po]_[A-Za-z0-9]{36,}",  # GitHub classic PAT and OAuth token
+    _GITHUB_APP_TOKEN,
     r"xox[baprs]-[A-Za-z0-9-]{10,}",  # Slack token
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",  # PEM / PGP private key
     # Bearer tokens
@@ -48,6 +54,57 @@ def may_contain_secrets(text: str) -> bool:
     """
     return bool(_SENSITIVE_REGEX.search(text))
 
+
+_PLAIN = r"[A-Za-z0-9_\-./+]"
+_QUOTE = r"['\"`]"
+
+# Closing punctuation belongs to a bare value unless the value ends there or another key follows,
+# as in "password=...&user=bob". A bare value also stops at the next label.
+_CLOSER = r"[,;&)\]}'\"`]"
+_BARE_CHAR = (
+    rf"(?:(?!{_CLOSER}|{_LABEL}{_SEPARATOR}\s)\S"
+    rf"|{_CLOSER}(?!{_CLOSER}{{0,8}}(?:\s|\Z|[\w-]{{1,40}}{_SEPARATOR})))"
+)
+_BRACKETED = r"\([^\s()]*\)|\[[^\s\[\]]*\]"
+_CODE_SUFFIX = r"\(\)|[(\[]['\"][^'\"\s]*['\"][)\],]"  # get_token() or os.environ["TOKEN"]
+
+_NOT_SECRET = (
+    r"=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"  # comparison, home path, URL
+    r"|\S{0,64}?\[[A-Z_]*REDACTED\]"  # already redacted
+    r"|\$\([\w./\-]+\s"  # $(command with arguments)
+    # $NAME, ${NAME}, $(command), %(name)s and {name!r}
+    r"|(?:\$(?:[A-Z0-9_]+|[a-z_]+)|[$%][({]+[\w.:\-]+[)}]+s?|\{+[\w.]+![rsa]\}+)"
+    rf"(?={_CLOSER}|\s|\Z)"
+)
+# f(user1), tuple[int32, ...], (RFC-7519) or <token-1>
+_BRACKETED_TERM = rf"[\w.]*[(\[{{<]\S{{0,64}}[)\]}}>,](?:{_CLOSER}|\s|\Z)"
+
+
+def _secret_start(char: str) -> str:
+    """Build a lookahead for a value that reads as a secret.
+
+    That is eight plain characters, or eight of any kind with a password symbol or a digit among
+    them. The searches are bounded so a long line of labels stays linear.
+    """
+    return (
+        rf"(?={_PLAIN}{{8}}|(?!{_NOT_SECRET})(?={char}{{8}})"
+        rf"(?:{char}{{0,64}}?[!@#$%^~]|(?!{_BRACKETED_TERM}){char}{{0,64}}?[0-9]))"
+    )
+
+
+def _quoted_rest(group: int) -> str:
+    """Match up to the closing quote that pairs with the opening quote in ``group``."""
+    return rf"(?:\\.|(?!\{group})[^\\\r\n])*\{group}"
+
+
+# Groups in _LABELLED_SECRET: 1 is the label, 2 a quote that closes, 3 a quote that never closes.
+_QUOTED_CHAR = r"(?:(?!\2)\S)"
+_QUOTED_VALUE = rf"({_QUOTE}){_secret_start(_QUOTED_CHAR)}{_quoted_rest(2)}"
+_BARE_VALUE = (
+    rf"(?:({_QUOTE})(?!{_quoted_rest(3)}))?(?!{_QUOTE}){_secret_start(_BARE_CHAR)}"
+    rf"(?:{_PLAIN}{{8,}}(?={_CODE_SUFFIX})|(?:{_BRACKETED}|{_BARE_CHAR})+)"
+)
+_LABELLED_SECRET = rf"({_LABEL}{_SEPARATOR}\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 
 # Redaction patterns: (compiled_regex, replacement)
 # Compiled at import time so concurrent writers share an immutable tuple.
@@ -73,20 +130,17 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         ),
         # API keys and tokens with specific formats
         (r"sk-ant-[A-Za-z0-9_-]{20,}", re.IGNORECASE, "[ANTHROPIC_KEY_REDACTED]"),
+        (_OPENAI_SCOPED_KEY, re.IGNORECASE, "[OPENAI_KEY_REDACTED]"),
         (r"sk-[A-Za-z0-9]{48,}", re.IGNORECASE, "[OPENAI_KEY_REDACTED]"),
         (r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE, "[GITHUB_PAT_REDACTED]"),
         (r"ghp_[A-Za-z0-9]{36,}", re.IGNORECASE, "[GITHUB_PAT_REDACTED]"),
         (r"gho_[A-Za-z0-9]{36,}", re.IGNORECASE, "[GITHUB_OAUTH_REDACTED]"),
+        (_GITHUB_APP_TOKEN, re.IGNORECASE, "[GITHUB_APP_TOKEN_REDACTED]"),
         (r"\bxox[baprs]-[A-Za-z0-9-]{10,}", 0, "[SLACK_TOKEN_REDACTED]"),
         (r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])", 0, "[GCP_API_KEY_REDACTED]"),
         (r"AKIA[0-9A-Z]{16}", re.IGNORECASE, "[AWS_KEY_REDACTED]"),
         # Key-value pairs with secrets (captures the key, redacts value)
-        (
-            r"((?:password|passwd|secret|token|api[_-]?key|auth[_-]?token|private[_-]?key)"
-            r"\s*[:=]\s*)['\"]?[A-Za-z0-9_\-./+]{8,}['\"]?",
-            re.IGNORECASE,
-            r"\1[REDACTED]",
-        ),
+        (_LABELLED_SECRET, 0, r"\1[REDACTED]"),
         # Connection strings with credentials (authority segment only: no spaces or slashes)
         (r"(://[^:/\s]+:)[^@\s/]+(@)", re.IGNORECASE, r"\1[REDACTED]\2"),
         # Bearer tokens

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- Redact secrets that were stored in plain text: OpenAI project, service account and admin keys
+  (`sk-proj-`, `sk-svcacct-`, `sk-service-`, `sk-admin-`), GitHub App tokens (`ghs_`, `ghu_`,
+  `ghr_`, including the longer JWT form of `ghs_`), passwords that contain symbols, and labelled
+  secrets in JSON or dict literals (`"password": "..."`). A labelled secret is now redacted to the
+  end of its value, where the part after a symbol or a space in quotes used to remain.
+
 ### Changed
 
 - CI fails when line coverage drops below 87%, and runs actionlint and markdownlint through
