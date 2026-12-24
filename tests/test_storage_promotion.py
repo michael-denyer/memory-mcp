@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from memory_mcp.config import Settings
-from memory_mcp.scoring import compute_salience_score
 from memory_mcp.storage import (
     MemoryType,
     PromotionSource,
@@ -27,9 +26,18 @@ from memory_mcp.storage import (
         (1.0, 1.0, 20, 0, 1.0),
     ],
 )
-def test_salience_score_weights_each_signal(importance, trust, accesses, age_days, expected):
+def test_salience_score_weights_each_signal(
+    storage, importance, trust, accesses, age_days, expected
+):
     last = None if age_days is None else datetime.now(UTC) - timedelta(days=age_days)
-    assert compute_salience_score(importance, trust, accesses, last) == expected
+    memory_id, _ = storage.store_memory("Test content", MemoryType.PROJECT)
+    with storage.transaction() as conn:
+        conn.execute(
+            "UPDATE memories SET importance_score=?, trust_score=?, access_count=?, "
+            "last_accessed_at=? WHERE id=?",
+            (importance, trust, accesses, last and last.isoformat(), memory_id),
+        )
+    assert storage.get_memory(memory_id).salience_score == expected
 
 
 class TestAutoPromotion:
