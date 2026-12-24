@@ -72,6 +72,50 @@ def test_labelled_secret_is_redacted_whole(text, expected):
     assert may_contain_secrets(text) is True
 
 
+_GITHUB_PAT = "ghp_" + _BODY[:36]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            f'{{"password":"P@ssw0rd!2024","next":"{_GITHUB_PAT}"}}',
+            '{"password":[REDACTED],"next":"[GITHUB_PAT_REDACTED]"}',
+        ),
+        (
+            f"password=P@ssw0rd!2024&next={_GITHUB_PAT}",
+            "password=[REDACTED]&next=[GITHUB_PAT_REDACTED]",
+        ),
+        (
+            f"password=P@ssw0rd!2024;next={_GITHUB_PAT}",
+            "password=[REDACTED];next=[GITHUB_PAT_REDACTED]",
+        ),
+        (
+            "password=P@ssw0rd!2024;url=db://admin:s3cr3t@host",
+            "password=[REDACTED];url=db://admin:[REDACTED]@host",
+        ),
+        ('{"password":"Pa(ssw0rd12","next":["x"]}', '{"password":[REDACTED],"next":["x"]}'),
+        ("password=Pa(ssw0rd12;next=(x)", "password=[REDACTED];next=(x)"),
+        (
+            '{"url":"https://example.com","password":"P@ssw0rd!2024"}',
+            '{"url":"https://example.com","password":[REDACTED]}',
+        ),
+        (
+            '{"url":"https://localhost:8080","password":"P@ssw0rd!2024"}',
+            '{"url":"https://localhost:8080","password":[REDACTED]}',
+        ),
+        ("password=P@ssw0rd!2024|db://admin:s3cr3t@host/app", "password=[REDACTED]"),
+        ("https://token:P@ssw0rd!2024@host/app", "https://token:[REDACTED]"),
+        # A provider token inside a longer value
+        (f"password: P@ss!{_GITHUB_PAT}", "password: [REDACTED]"),
+        (f"password: {_GITHUB_PAT}!tail9", "password: [REDACTED]"),
+    ],
+)
+def test_neighbouring_text_does_not_shield_a_secret(text, expected):
+    assert redact_secrets(text) == expected
+    assert redact_secrets(expected) == expected
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -82,6 +126,14 @@ def test_labelled_secret_is_redacted_whole(text, expected):
         ("password: fakefake1234, user: bob", "password: [REDACTED], user: bob"),
         ('password = os.environ["DB_PASSWORD"]', 'password = [REDACTED]["DB_PASSWORD"]'),
         ("db://admin:s3cr3t@host/app", "db://admin:[REDACTED]@host/app"),
+        (
+            "clone https://x-access-token:fakefake1234@github.com/org/repo",
+            "clone https://x-access-token:[REDACTED]@github.com/org/repo",
+        ),
+        (
+            f"clone https://x-access-token:{_GITHUB_PAT}@github.com/org/repo",
+            "clone https://x-access-token:[REDACTED]@github.com/org/repo",
+        ),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):

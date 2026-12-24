@@ -68,27 +68,31 @@ _BARE_CHAR = (
 _BRACKETED = r"\([^\s()]*\)|\[[^\s\[\]]*\]"
 _CODE_SUFFIX = r"\(\)|[(\[]['\"][^'\"\s]*['\"][)\],]"  # get_token() or os.environ["TOKEN"]
 
+_VALUE_END = rf"(?:{_CLOSER}|\s|\Z)"
 _NOT_SECRET = (
     r"=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"  # comparison, home path, URL
-    r"|\S{0,64}?\[[A-Z_]*REDACTED\]"  # already redacted
+    # Already redacted here, by a provider pattern, or as the password in "://user:password@host"
+    rf"|\[REDACTED\]|\[[A-Z_]+_REDACTED\](?:{_VALUE_END}|@)"
+    r"|(?::?//)?[^:\s'\"]{0,64}:\[REDACTED\]@"
     r"|\$\([\w./\-]+\s"  # $(command with arguments)
     # $NAME, ${NAME}, $(command), %(name)s and {name!r}
     r"|(?:\$(?:[A-Z0-9_]+|[a-z_]+)|[$%][({]+[\w.:\-]+[)}]+s?|\{+[\w.]+![rsa]\}+)"
-    rf"(?={_CLOSER}|\s|\Z)"
+    rf"{_VALUE_END}"
 )
-# f(user1), tuple[int32, ...], (RFC-7519) or <token-1>
-_BRACKETED_TERM = rf"[\w.]*[(\[{{<]\S{{0,64}}[)\]}}>,](?:{_CLOSER}|\s|\Z)"
 
 
 def _secret_start(char: str) -> str:
     """Build a lookahead for a value that reads as a secret.
 
     That is eight plain characters, or eight of any kind with a password symbol or a digit among
-    them. The searches are bounded so a long line of labels stays linear.
+    them. Each search repeats ``char``, which cannot leave the value, so nothing in a neighbouring
+    field affects the result. The bound keeps a long line of labels linear.
     """
+    # f(user1), tuple[int32, ...], (RFC-7519) or <token-1>
+    bracketed_term = rf"[\w.]*[(\[{{<]{char}{{0,64}}[)\]}}>,]{_VALUE_END}"
     return (
         rf"(?={_PLAIN}{{8}}|(?!{_NOT_SECRET})(?={char}{{8}})"
-        rf"(?:{char}{{0,64}}?[!@#$%^~]|(?!{_BRACKETED_TERM}){char}{{0,64}}?[0-9]))"
+        rf"(?:{char}{{0,64}}?[!@#$%^~]|(?!{bracketed_term}){char}{{0,64}}?[0-9]))"
     )
 
 
@@ -139,6 +143,13 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"\bxox[baprs]-[A-Za-z0-9-]{10,}", 0, "[SLACK_TOKEN_REDACTED]"),
         (r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])", 0, "[GCP_API_KEY_REDACTED]"),
         (r"AKIA[0-9A-Z]{16}", re.IGNORECASE, "[AWS_KEY_REDACTED]"),
+        # A plain URL password goes first, so "x-access-token:...@github.com" keeps its host. The
+        # character sets are narrow so that a match cannot run into another field.
+        (
+            r"(://[\w.%+\-]+:)[\w.~%+\-]+(?=@[\w.\-]+(?:[:/?#\s'\"`)\],]|\Z))",
+            0,
+            r"\1[REDACTED]",
+        ),
         # Key-value pairs with secrets (captures the key, redacts value)
         (_LABELLED_SECRET, 0, r"\1[REDACTED]"),
         # Connection strings with credentials (authority segment only: no spaces or slashes)

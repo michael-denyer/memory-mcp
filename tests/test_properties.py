@@ -117,11 +117,26 @@ def test_redaction_removes_the_whole_labelled_password(password: str) -> None:
     assert redact_secrets(f'password="{password}" next') == "password=[REDACTED] next"
 
 
+@given(password=passwords, planted=provider_tokens)
+def test_redaction_removes_a_password_next_to_a_provider_token(
+    password: str, planted: tuple[str, str]
+) -> None:
+    token, marker = planted
+    assert redact_secrets(f'{{"password":"{password}","next":"{token}"}}') == (
+        f'{{"password":[REDACTED],"next":"{marker}"}}'
+    )
+    assert redact_secrets(f"password={password}&next={token}") == (
+        f"password=[REDACTED]&next={marker}"
+    )
+
+
 @given(text=texts)
 @example(text="token=postgres://user:x@host/db")
 @example(text="token=mysql://user:x@host1/db")
 @example(text="api_key=sk-proj-" + "A1" * 30)
 @example(text="token://x:!y@")
+@example(text="db://token:~@host")
+@example(text='password:"fakefake"0')
 @example(text='password = os.environ["KEY1"]')
 def test_redaction_is_idempotent(text: str) -> None:
     once = redact_secrets(text)
