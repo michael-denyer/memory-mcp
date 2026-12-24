@@ -17,6 +17,13 @@ _GITHUB_APP_TOKEN = (
 )
 
 _LABEL = r"(?i:password|passwd|secret|token|api[_-]?key|auth[_-]?token|private[_-]?key)"
+# These are also common names for variables, so a value after one needs more signs of a secret.
+_KEY_LABEL = (
+    r"(?i:(?:secret|access|encryption)[ _-]?key|(?:api|private) key"
+    r"|pass[ _-]?phrase|passcode|passwords)"
+)
+_ANY_LABEL = rf"(?:{_LABEL}|{_KEY_LABEL})"
+_PWD = r"(?:(?i:(?<![A-Za-z])pwd)|(?<=[a-z])Pwd)"
 # JSON and dict literals quote the label, and JSON inside a string escapes that quote.
 _LABEL_QUOTE = r"\\?['\"]"
 _PLAIN_SEPARATOR = rf"(?:{_LABEL_QUOTE})?\s*[:=]"
@@ -27,12 +34,20 @@ _MARKDOWN = rf"(?:(?:{_MARKUP})?\s*:{_MARKUP}(?=\s)|(?!_+\s*[:=]){_MARKUP}\s*[:=
 # is more often the end of a variable name than Markdown, so "token_:" belongs here too.
 _ASSIGNMENT = rf"(?:(?:{_LABEL_QUOTE}|{_MARKUP})?\s*(?::=|=>)|_{{1,4}}\s*[:=])"
 _SEPARATOR = rf"(?:{_ASSIGNMENT}|{_MARKDOWN}|{_PLAIN_SEPARATOR})"
+# config['password'] = and [password] =>
+_SUBSCRIPT = rf"(?:{_LABEL_QUOTE})?\]\s*=(?!=)"
+# define('password', and os.Setenv("DB_PASSWORD",
+_ARGUMENT = rf"(?i:define|setenv)\(\s*['\"][\w.\-]{{0,60}}?{_ANY_LABEL}['\"]\s*,"
+# | **Password:** |
+_CELL = rf"\|[ \t]*[*_`]{{0,4}}[\w \-]{{0,30}}?{_ANY_LABEL}[*_`:]{{0,5}}[ \t]*\|"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
     # Credential keywords
-    _LABEL + _SEPARATOR,
-    r"encryption[_-]?key" + _SEPARATOR,
+    rf"{_ANY_LABEL}(?:{_SEPARATOR}|{_SUBSCRIPT})",
+    _PWD + _SEPARATOR,
+    _ARGUMENT,
+    _CELL,
     # Connection strings with credentials
     r"://\w+:\w+@",  # user:pass@host in URLs
     r"mongodb\+srv://.*:.*@",
@@ -93,21 +108,22 @@ _FIELD_END = rf"{_CLOSING}|(?:\\[nrt]){{1,4}}{_NEXT_FIELD}|</[A-Za-z]"
 _OPENS = rf"(?!\s|{_CLOSING})(?=[^\r\n]{{8}})"
 
 
-def _next_secret(separator: str) -> str:
-    """Match the start of a second secret, with ``separator`` after its label."""
+def _next_secret(label: str, separator: str) -> str:
+    """Match the start of a second secret, with ``separator`` after its ``label``."""
     return (
-        rf"(?:{_LABEL}{separator}(?:\s*(?:{_QUOTE}{_OPENS}|{_MARKER})|\s+\S{{8}})"
+        rf"(?:{label}{separator}(?:\s*(?:{_QUOTE}{_OPENS}|{_MARKER})|\s+\S{{8}})"
         rf"|(?i:bearer)\s+(?:[\w.\-]{{20}}|{_MARKER})|:{_MARKER}@)"
     )
 
 
-_NEXT_SECRET = _next_secret(_SEPARATOR)
+_NEXT_SECRET = _next_secret(_ANY_LABEL, _SEPARATOR)
 _BARE_CHAR = rf"(?:(?!{_FIELD_END}|{_NEXT_SECRET})\S)"
 _BRACKETED = r"\([^\s()]*\)|\[[^\s\[\]]*\]"
 
-# A bare value stops at a Markdown label, or one with an operator, but the checks for a secret read
-# on through it. Otherwise a short value that touches such a label would be kept.
-_CHECK_STOP = rf"(?:{_FIELD_END}|{_next_secret(_PLAIN_SEPARATOR)})"
+# A bare value stops at any label, but the checks for a secret read on through a Markdown label, one
+# with an operator, or one that ends in "key". Otherwise a short value that touches such a label
+# would be kept.
+_CHECK_STOP = rf"(?:{_FIELD_END}|{_next_secret(_LABEL, _PLAIN_SEPARATOR)})"
 _CHECKED_CHAR = rf"(?:(?!{_CHECK_STOP})\S)"
 _VALUE_END = rf"(?:[\\'\"`]|\s|\Z|{_CHECK_STOP})"
 # get_token() or os.environ["TOKEN"]
@@ -152,17 +168,24 @@ def _quoted_rest(group: int) -> str:
     A quote around another label, or one that opens its value, is not a closing quote. The same goes
     for a quote after a redacted label, so that a second pass changes nothing.
     """
-    next_label = rf"\\?{_LABEL}(?:{_SEPARATOR}\s*(?:\{group}{_OPENS}|\[REDACTED\])|\{group}\s*[:=])"
+    value = rf"\s*(?:\{group}{_OPENS}|\[REDACTED\])"
+    next_label = rf"\\?{_ANY_LABEL}(?:{_SEPARATOR}{value}|\{group}\s*[:=])"
     return rf"(?:(?!\{group}|{next_label})(?:\\.|[^\\\r\n]))*+\{group}"
 
 
 # Groups in _LABELLED_SECRET: 1 is the label, 2 a quote that closes, 3 a quote that never closes.
 # The repeats are possessive because backtracking state would take over 200 bytes per character.
 _QUOTED_CHAR = r"(?:(?!\2)\S)"
+# 'correct horse battery staple'. An error message has a word such as "the" or "must" in it.
+_PASSPHRASE = (
+    r"(?![a-z ]*\b(?:an|and|are|as|at|be|by|can|for|from|has|if|in|is|it|must|no|not|of|on|or"
+    r"|should|that|the|this|to|will|with|you|your)\b)[a-z]{2,20}(?: [a-z]{2,20}){3,11}\2"
+)
 _QUOTED_VALUE = (
     rf"({_QUOTE})(?:{_secret_start(_QUOTED_CHAR)}"
     # A symbol inside the first word also marks a secret that contains spaces
-    rf"|(?!{_NOT_SECRET})(?={_QUOTED_CHAR}{{0,64}}?\w{_SYMBOL}\w)(?=(?:(?!\2)[^\r\n]){{8}}))"
+    rf"|(?!{_NOT_SECRET})(?={_QUOTED_CHAR}{{0,64}}?\w{_SYMBOL}\w)(?=(?:(?!\2)[^\r\n]){{8}})"
+    rf"|(?={_PASSPHRASE}))"
     rf"{_quoted_rest(2)}"
 )
 _TAIL = rf"(?:{_BRACKETED}|{_BARE_CHAR})"
@@ -183,13 +206,42 @@ _CODE = (
     rf"[(\[{{](?!\S{{0,64}}?\w{_SYMBOL}(?!=)|[^\s()\[\]{{}}]*[)\]}}]\w)"
     r"(?=[^)\]}\r\n]{0,200}[)\]}]|[ \t]*(?:[\r\n]|\Z))|`[^`\r\n]{0,80}\$\{)"
 )
+# settings.s3_secret_key, KEY_2, @access_key and @passphrase
+_WORD = r"[A-Za-z]{0,30}[0-9]{0,3}"
+_MORE_WORDS = rf"(?:(?:_|(?:\.|->|::)(?=[A-Za-z_])){_WORD}){{1,9}}"
+_NAME = rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}){_VALUE_END}"
+# "client_secret", as in a list of fields
+_FIELD_NAME = rf"{_QUOTE}(?:\w{{0,60}}_)?{_ANY_LABEL}{_QUOTE}"
+_ADDRESS = rf"{_QUOTE}?(?:arn:|<https?:)"
+_NOT_A_REFERENCE = rf"(?!\s*(?:{_CODE}|{_NAME}|{_FIELD_NAME}|{_ADDRESS})){_NOT_A_NAME}"
+_KEY_SEPARATOR = (
+    rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}|{_MARKDOWN}{_NOT_PROSE})"
+)
+# "pwd" is also the working directory, so a value with a slash is a path.
+_NOT_A_PATH = rf"(?=\s*['\"]?{_SIGN_AHEAD}[^\s'\"`/\\]{{8}})"
+# The rest of a table row: a value of one word with a letter, then a "|" at the end of the line
+_CELL_VALUE = (
+    rf"(?![ \t]*`?(?:{_CODE}|{_NAME}))(?=[ \t]*[^\s|]*[A-Za-z])"
+    rf"(?=[ \t]*{_SIGN_AHEAD}[^\s|]+[ \t]*\|(?:[^\r\n]{{0,400}}\|)?[ \t]*(?m:$))"
+)
 # With underscores on both sides, a label is Markdown and not a variable name.
-_UNDERSCORED = rf"(?<![A-Za-z0-9_])_{{1,4}}{_LABEL}_{{1,4}}\s*[:=]"
+_UNDERSCORED = rf"(?<![A-Za-z0-9_])_{{1,4}}{_ANY_LABEL}_{{1,4}}\s*[:=]"
+# SECRET_KEY=... or SECRET_KEY: ... on a line of its own. A Django key can contain "&", ")" and "=".
+# After "=" with no space, a name is the value itself and not a variable.
+_ENV_LINE = (
+    rf"^([ \t]*(?:export[ \t]+|-[ \t]+)?(?=[A-Z0-9_]+[ \t]*[:=])\w{{0,60}}?{_ANY_LABEL}"
+    r"[ \t]*[:=][ \t]*)=?"
+    rf"(?!{_CODE}|(?<=\s){_NAME}|{_NOT_SECRET}){_SIGN_AHEAD}[\w\-./+!@#$%^~&*()=]{{8,}}(?=[ \t]*$)"
+)
 # The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
 # the start of the value, which catches a short secret with no space before it.
 _LABELLED_SECRET = (
     rf"((?:{_UNDERSCORED}{_NOT_PROSE}|{_LABEL}(?:{_ASSIGNMENT}(?!\s*{_CODE}){_NOT_A_NAME}"
-    rf"|{_MARKDOWN}{_NOT_PROSE}|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=]))\s*)"
+    rf"|{_MARKDOWN}{_NOT_PROSE}|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])"
+    rf"|{_KEY_LABEL}{_KEY_SEPARATOR}|{_PWD}{_KEY_SEPARATOR}{_NOT_A_PATH}"
+    rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}|(?!\s*{_FIELD_NAME})(?=\s*['\"]))"
+    rf"|{_ARGUMENT}(?=\s*['\"]{_SIGN_AHEAD})"
+    rf"|{_CELL}{_CELL_VALUE})\s*)"
     rf"(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 
@@ -234,6 +286,7 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             0,
             r"\1[REDACTED]",
         ),
+        (_ENV_LINE, re.MULTILINE, r"\1[REDACTED]"),
         # Key-value pairs with secrets (captures the key, redacts value)
         (_LABELLED_SECRET, 0, r"\1[REDACTED]"),
         # Connection strings with credentials (authority segment only: no spaces or slashes)
