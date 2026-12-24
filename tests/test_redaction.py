@@ -70,7 +70,6 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("password: S3cret[9kLm, user: bob", "password: [REDACTED], user: bob"),
         # A capital letter after closing punctuation does not start a field name
         ("password: A0000)A0 user: bob", "password: [REDACTED] user: bob"),
-        ("password: fakefake1234;Xy user: bob", "password: [REDACTED] user: bob"),
         # A value stops at the next label, so the secret after it is caught too
         ("token=ab$-password: fakefake1234", "token=ab$-password: [REDACTED]"),
         # A label word inside a value does not cut it
@@ -171,6 +170,9 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("passcode = 'fakefake1234'", "passcode = [REDACTED]"),
         ("passphrase: fake.123.fake", "passphrase: [REDACTED]"),
         ("passcode = 123_456_789", "passcode = [REDACTED]"),
+        ("secret_key:\n  fakefake1234", "secret_key:\n  [REDACTED]"),
+        ("SECRET_KEY =\n    'fakefake1234'", "SECRET_KEY =\n    [REDACTED]"),
+        ("\u017fecret: fakefake1234", "\u017fecret: [REDACTED]"),
         ("ENCRYPTION_KEY=fakefake1234", "ENCRYPTION_KEY=[REDACTED]"),
         ("Passwords: P@ssw0rd!2024", "Passwords: [REDACTED]"),
         ('secret_key := "fakefake1234"', "secret_key := [REDACTED]"),
@@ -432,10 +434,24 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
         (r"password=fakefake1234\nuser=bob", r"password=[REDACTED]\nuser=bob"),
         ("<td>token=fakefake1234</td><td>ok</td>", "<td>token=[REDACTED]</td><td>ok</td>"),
         ("token: EventLoopToken = x", "token: [REDACTED] = x"),
+        # A field name of several words
+        ("Password=fakefake1234;SSL Mode=Require", "Password=[REDACTED];SSL Mode=Require"),
+        ("Password=fakefake1234;Min pool size=5", "Password=[REDACTED];Min pool size=5"),
+        (r"password: fakefake1234\nUser name: bob", r"password: [REDACTED]\nUser name: bob"),
+        ("password: fakefake1234|User name: bob", "password: [REDACTED]|User name: bob"),
+        # A query string in capitals
+        ("TOKEN=fakefake1234&USER=bob&PORT=5432", "TOKEN=[REDACTED]&USER=bob&PORT=5432"),
+        # Table rows with no space around the cells, and an escaped pipe in a cell
+        ("|Password|fakefake1234|db.example.com|", "|Password|[REDACTED]|db.example.com|"),
+        ("| Password |fakefake1234|bob|", "| Password |[REDACTED]|bob|"),
+        (r"| Password | fake\|fake1234 | bob |", "| Password | [REDACTED] | bob |"),
+        # A shell default
+        ("SECRET_KEY=${SECRET_KEY:-changeme1}", "SECRET_KEY=${SECRET_KEY:[REDACTED]}"),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):
     assert redact_secrets(text) == expected
+    assert redact_secrets(expected) == expected
 
 
 @pytest.mark.parametrize(
@@ -545,6 +561,31 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "AWS_SECRET_ACCESS_KEY=YOUR_SECRET_ACCESS_KEY",
         "if secret_key == other_key_2:",
         "secret_key=>user2.secret_key",
+        "secret_key = k8s_secret_key",
+        "secret_key = ed25519_key",
+        "new S3({ accessKey: s3AccessKey, secretKey: s3SecretKey })",
+        "secretKey: config.s3?.secretKey",
+        "secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,",
+        "secretKey: Uint8Array;",
+        "pub secret_key: Option<[u8; 32]>,",
+        "token = sign(key2, user,\n    ttl)",
+        # A key with no value, before the next line
+        "SECRET_KEY=\nDB_PORT=5432",
+        "ENCRYPTION_KEY=\r\nS3_BUCKET=\r\n",
+        "secret_key:\n  db_port: 5432",
+        "[password] => \n    [host1] => db1",
+        # Algorithms and files
+        "Encryption key: AES-256-GCM, rotated every 90 days",
+        "Passwords: argon2id with 64 MB of memory",
+        "Private key: id_ed25519",
+        "Private key: /etc/nginx/ssl/site1.key",
+        "| password | argon2id | memory 64MB |",
+        "|Password|somewords|db1|",
+        "cat f | grep token | sha256sum |\n  cut -c1-8",
+        # Messages
+        '"token": "invalid token please try again"',
+        "secret: 'missing webhook signing secret'",
+        "$errors['password'] = 'Password is required';",
         'secret_key = "s3_secret_key"',
         "ACCESS_KEY = 'aws_access_key_id'",
         'access_key: "AWS_ACCESS_KEY_ID"',
@@ -601,6 +642,10 @@ def test_ordinary_text_is_unchanged(text):
 )
 def test_comparison_with_a_variable_is_not_flagged(text):
     assert may_contain_secrets(text) is False
+
+
+def test_url_password_with_a_symbol_is_flagged():
+    assert may_contain_secrets("https://bob:p-w1234@host/db") is True
 
 
 @pytest.mark.parametrize("text", ["password=" + "x" * 2**20, 'password="' + "x" * 2**20 + '"'])

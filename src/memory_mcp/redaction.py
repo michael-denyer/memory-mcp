@@ -55,7 +55,7 @@ SENSITIVE_PATTERNS = (
     _ARGUMENT,
     _CELL,
     # Connection strings with credentials
-    r"://\w+:\w+@",  # user:pass@host in URLs
+    r"://[^:/\s]+:[^@\s/]+@",  # user:pass@host in URLs
     r"mongodb\+srv://.*:.*@",
     r"postgres://.*:.*@",
     r"mysql://.*:.*@",
@@ -104,9 +104,10 @@ _QUOTE = r"\\?['\"`]"
 _CLOSER = r"[,;&|)\]}'\"`]"
 _MARKER = r"\[(?:[A-Z_]+_)?REDACTED\]"
 # A Markdown field name is left out, because its markup could be part of a password.
-_FIELD = r"(?:[\w.\-]{1,40}|[A-Z][a-z]{1,20}(?: (?:[A-Z]\w{0,20}|id)){1,3})"  # Initial Catalog
+_FIELD = r"(?:[\w.\-]{1,40}|[A-Z]\w{0,20}(?: \w{1,20}){1,3})"  # user_id, Initial Catalog
 _NEXT_FIELD = rf"(?:{_FIELD}{_PLAIN_SEPARATOR}|(?i:bearer)\s)"
-_CLOSING = rf"{_CLOSER}{{1,9}}(?:\s|\Z|{_NEXT_FIELD})"
+# In "A0000)A0 user: bob", the field is "user" and "A0" is the end of the password.
+_CLOSING = rf"{_CLOSER}{{1,9}}(?:\s|\Z|(?!(?<=[)\]}}])\w{{1,21}} [a-z]){_NEXT_FIELD})"
 _FIELD_END = rf"{_CLOSING}|(?:\\[nrt]){{1,4}}{_NEXT_FIELD}|</[A-Za-z]"
 # What follows a quote that opens a value. Anything else follows a closing quote.
 _OPENS = rf"(?!\s|{_CLOSING})(?=[^\r\n]{{8}})"
@@ -137,6 +138,7 @@ _NOT_SECRET = (
     r"(?<==)=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"  # comparison, home path, URL
     r"|!?\[[^\[\]\r\n]{0,80}\]\("  # Markdown link or image
     r"|\$\([\w./\-]+\s"  # $(command with arguments)
+    rf"|\$\{{\w+:{_MARKER}"  # ${SECRET_KEY:-...}, with the default already redacted
     r"|[A-Za-z_][\w.]*[(\[]['\"]"  # get("name") or settings["name"]
     # The next two may follow an operator that was read as part of the value
     r"|(?:(?<=:)=|(?<==)>)?(?:"
@@ -158,10 +160,10 @@ def _secret_start(char: str) -> str:
     them. Each search repeats ``char``, which cannot leave the value. The bound keeps a long line of
     labels linear.
     """
-    # f(user1), (RFC-7519) or <token-1>, and tuple[int32, ...] if it closes or the line ends
+    # f(user1), (RFC-7519) or <token-1>, and tuple[int32, ...] if it closes or goes on to a new line
     closed = rf"[(\[{{<]{char}{{0,64}}[)\]}}>]"
     unclosed = "|".join(
-        rf"\{start}{char}{{0,64}},(?=\s*?[\r\n]|[^\r\n]{{0,200}}\{end})"
+        rf"\{start}{char}{{0,64}},(?=\s*?[\r\n]|[^\r\n]{{0,200}}(?:\{end}|[,(\[{{][ \t]*[\r\n]))"
         for start, end in ("()", "[]", "{}", "<>")
     )
     bracketed_term = rf"[\w.]*(?:{closed}|{unclosed}){_VALUE_END}"
@@ -185,11 +187,14 @@ def _quoted_rest(group: int) -> str:
 # Groups in _LABELLED_SECRET: 1 is the label, 2 a quote that closes, 3 a quote that never closes.
 # The repeats are possessive because backtracking state would take over 200 bytes per character.
 _QUOTED_CHAR = r"(?:(?!\2)\S)"
-# 'correct horse battery staple'. An error message has a word such as "the" or "must" in it.
-_PASSPHRASE = (
-    r"(?![a-z ]*\b(?:an|and|are|as|at|be|by|can|for|from|has|if|in|is|it|must|no|not|of|on|or"
-    r"|should|that|the|this|to|will|with|you|your)\b)[a-z]{2,20}(?: [a-z]{2,20}){3,11}\2"
+# 'correct horse battery staple'. A message has a word such as "the" or "invalid" in it.
+_MESSAGE_WORD = (
+    r"\b(?i:an|and|are|as|at|be|by|can|for|from|has|if|in|is|it|must|no|not|of|on|or|should|that"
+    r"|the|this|to|will|with|you|your|again|enter|error|expired|failed|invalid|missing|please"
+    r"|required|wrong|key|password|secret|token)\b"
 )
+_PASSPHRASE = rf"(?![a-z ]*{_MESSAGE_WORD})[a-z]{{2,20}}(?: [a-z]{{2,20}}){{3,23}}\2"
+_MESSAGE = rf"['\"](?=[A-Za-z']+ )(?:[A-Za-z',]+ ){{0,12}}{_MESSAGE_WORD}[ .!?'\"]"
 _QUOTED_VALUE = (
     rf"({_QUOTE})(?:{_secret_start(_QUOTED_CHAR)}"
     # A symbol inside the first word also marks a secret that contains spaces
@@ -217,31 +222,59 @@ _CODE = (
 )
 # settings.s3_secret_key, KEY_2, @access_key and @passphrase
 _WORD = r"[A-Za-z]{0,30}[0-9]{0,3}"
-_MORE_WORDS = rf"(?:(?:_|(?:\.|->|::)(?=[A-Za-z_])){_WORD}){{1,9}}"
-_NAME = rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}){_VALUE_END}"
+_MORE_WORDS = rf"(?:(?:_|(?:\??\.|->|::)(?=[A-Za-z_])){_WORD}){{1,9}}"
+# k8s_secret_key and s3SecretKey
+_KEY_NAME = (
+    r"[A-Za-z]\w{0,40}"
+    r"(?:_(?i:key|token|secret|password)|(?<=[a-z0-9])(?:Key|Token|Secret|Password))"
+)
+# AES-256-GCM, argon2id, sha256sum and id_ed25519
+_ALGORITHM = (
+    r"(?i:(?:id_)?(?:aes|rsa|ecdsa|ed25519|x25519|sha|md5|hmac|argon2|bcrypt|scrypt|pbkdf2|chacha20)"
+    r"(?:[-_]?(?:gcm|cbc|ctr|siv|id|sum|sha|hmac|poly1305|[0-9]{1,4})){0,4})"
+)
+_FILE = r"[\w.\-~/]{1,200}\.(?:key|pem|crt|cer|p8|p12|pfx|json|ya?ml|txt)"
+_NAME = (
+    rf"(?:@?(?=[A-Za-z_]){_WORD}{_MORE_WORDS}|@[a-z]{{1,30}}|{_KEY_NAME}|{_ALGORITHM}|{_FILE}"
+    rf"|process\.env\.\w+!|Uint8Array){_VALUE_END}"
+)
+# Option<[u8; 32]> and [u8; 32]
+_TYPE = r"(?:[A-Z][A-Za-z]{2,20}<[^\r\n<>]{1,60}>|&?\[[iu][0-9]{1,3};)"
 # "client_secret", as in a list of fields
 _FIELD_NAME = rf"{_QUOTE}(?:\w{{0,60}}_)?{_ANY_LABEL}(?:_?[Ii][Dd])?{_QUOTE}"
 _ADDRESS = rf"{_QUOTE}?(?:arn:|<https?:)"
-_NOT_A_REFERENCE = rf"(?!\s*(?:{_CODE}|{_NAME}|{_FIELD_NAME}|{_ADDRESS})){_NOT_A_NAME}"
+# A value on the next line is indented under "key:" or in quotes. In "SECRET_KEY=" at the end of a
+# line, or "secret_key:" before "db_port: 5432", the key has no value.
+_NOT_EMPTY = (
+    r"(?!(?<=[=>])[ \t]*\r?\n\s*[^\s'\"`]"
+    r"|[ \t]*\r?\n\s*[\w.\-]{1,40}[ \t]*(?::(?!\S)|[:=][ \t]*[^\s=]))"
+)
+_NOT_A_REFERENCE = (
+    rf"{_NOT_EMPTY}(?!\s*(?:{_CODE}|{_NAME}|{_FIELD_NAME}|{_ADDRESS}|{_TYPE})){_NOT_A_NAME}"
+)
 _KEY_SEPARATOR = (
-    rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}|{_MARKDOWN}{_NOT_PROSE})"
+    rf"(?:(?:{_ASSIGNMENT}|{_PLAIN_SEPARATOR}(?![=>])){_NOT_A_REFERENCE}"
+    rf"|{_MARKDOWN}{_NOT_EMPTY}{_NOT_PROSE})"
 )
 # "pwd" is also the working directory, so a value with a slash is a path.
 _NOT_A_PATH = rf"(?=\s*['\"]?{_SIGN_AHEAD}[^\s'\"`/\\]{{8}})"
-# The rest of a table row: a value of one word with a letter, then a "|" at the end of the line
-_CELL_VALUE = (
-    rf"(?=[ \t]*(?!`?{_NAME})(?=[^\s|]*[A-Za-z]){_SIGN_AHEAD}"
-    r"[^\s|]+[ \t]*\|(?:[^\r\n]{0,400}\|)?[ \t]*\r?(?m:$))"
+# A table row: a label, a cell of one word that has a letter, and a "|" at the end of the line
+_CELL_CHAR = r"(?:\\\||[^\s|])"
+_CELL_LINE = (
+    rf"({_CELL}[ \t]*)(?!`?{_NAME})(?={_CELL_CHAR}*[A-Za-z])"
+    rf"(?={_CELL_CHAR}{{0,64}}?(?:{_SYMBOL}|[0-9]))(?=['\"`]?+{_secret_start(_CELL_CHAR)})"
+    rf"{_CELL_CHAR}+(?=[ \t]*\|(?:[^\r\n]{{0,400}}\|)?[ \t]*\r?$)"
 )
 # With underscores on both sides, a label is Markdown and not a variable name.
 _UNDERSCORED = rf"(?<![A-Za-z0-9_])_{{1,4}}{_ANY_LABEL}_{{1,4}}\s*[:=]"
 # SECRET_KEY=... or SECRET_KEY: ... on a line of its own. A Django key can contain "&", ")" and "=".
 # After "=" with no space, a name is the value itself and not a variable.
+_ENV_FIELD = r"&[A-Z][A-Z0-9_]+="
 _ENV_LINE = (
     rf"^([ \t]*(?:export[ \t]+|-[ \t]+)?(?=[A-Z0-9_]+[ \t]*[:=])\w{{0,60}}?{_ANY_LABEL}"
     r"[ \t]*[:=][ \t]*)=?"
     rf"(?!{_CODE}|(?<=\s){_NAME}|{_NOT_SECRET}){_SIGN_AHEAD}"
-    r"[\w\-./+!@#$%^~&*()=]{8,}(?=[ \t]*\r?$)"
+    rf"(?:(?!{_ENV_FIELD})[\w\-./+!@#$%^~&*()=]){{8,}}(?=[ \t]*\r?$|{_ENV_FIELD})"
 )
 # The last two forms are tried even where an operator matched. They read the end of "=>" or ":=" as
 # the start of the value, which catches a short secret with no space before it.
@@ -250,17 +283,18 @@ _LABEL_SEPARATOR = (
     rf"|{_LABEL_QUOTE}\s*[:=]{_NOT_A_NAME}|\s*[:=])"
 )
 # The first line has every character that a form can start with, which makes the search much faster.
+# It includes U+017F, which matches "s" when case is ignored.
 # Each line after it is one form of label and separator. In "password: SecretStr = [REDACTED]", the
 # type is not a value.
 _LABELLED_SECRET = (
-    r"(?=[_|adepstADEPST])((?:"
+    r"(?=[_adepst\u017fADEPST])((?:"
     rf"{_UNDERSCORED}{_NOT_PROSE}"
     rf"|(?:{_ANY_LABEL}{_TYPED}|{_ARGUMENT})(?=\s*['\"]{_SIGN_AHEAD})"
     rf"|{_LABEL}(?!{_TYPED}\s*{_MARKER}){_LABEL_SEPARATOR}"
     rf"|{_KEY_LABEL}{_KEY_SEPARATOR}"
     rf"|{_PWD}{_KEY_SEPARATOR}{_NOT_A_PATH}"
-    rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}|(?!\s*{_FIELD_NAME})(?=\s*['\"]))"
-    rf"|{_CELL}{_CELL_VALUE}"
+    rf"|{_ANY_LABEL}{_SUBSCRIPT}(?:>{_NOT_A_REFERENCE}"
+    rf"|(?!\s*(?:{_FIELD_NAME}|{_MESSAGE}))(?=\s*['\"]))"
     rf")\s*)(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 
@@ -306,6 +340,7 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             r"\1[REDACTED]",
         ),
         (_ENV_LINE, re.MULTILINE, r"\1[REDACTED]"),
+        (_CELL_LINE, re.MULTILINE, r"\1[REDACTED]"),
         # Key-value pairs with secrets (captures the key, redacts value)
         (_LABELLED_SECRET, 0, r"\1[REDACTED]"),
         # Connection strings with credentials (authority segment only: no spaces or slashes)
