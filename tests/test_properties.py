@@ -99,6 +99,19 @@ _FRAGMENTS = [
     "secret := ",
     "password => ",
     "'api_key' => '",
+    "SECRET_KEY=",
+    "${SECRET_KEY:-",
+    "PASSWORD=${DB_PASSWORD:-",
+    "changeme1}",
+    "secret_key = ",
+    "**API Key:** ",
+    "access_key: '",
+    "pwd=",
+    "$config['api_key'] = '",
+    "[password] => ",
+    "define('password', '",
+    "| password | ",
+    " |\n",
     "P@ssw0rd!2024",
     'os.environ["KEY1"]',
     "&user=",
@@ -137,7 +150,15 @@ _bare_labels = st.sampled_from(
     ["password: ", "password=", "**Password:** ", "**Password**: ", "`password`: "]
 )
 _quoted_labels = st.sampled_from(
-    ["password=", "password := ", "password => ", "'password' => ", "**Password:** "]
+    [
+        "password=",
+        "password := ",
+        "password => ",
+        "'password' => ",
+        "**Password:** ",
+        "secret_key = ",
+        "$config['api_key'] = ",
+    ]
 )
 # After a Markdown label or an operator, a bare word is prose or a variable name.
 _signed_passwords = passwords.filter(lambda text: re.search(r"[0-9!@#$%^~]", text))
@@ -179,6 +200,35 @@ def test_redaction_removes_two_passwords_on_one_line(
 ) -> None:
     assert redact_secrets(f"{first_label}{first} {second_label}{second}") == (
         f"{first_label}[REDACTED] {second_label}[REDACTED]"
+    )
+
+
+_key_labels = st.sampled_from(
+    ["SECRET_KEY=", "secret_key = ", "access_key: ", "**API Key:** ", "[password] => "]
+)
+# After these labels, "s3_key" and "@key" are variables, and "f(x)" is a call.
+_keys = _signed_passwords.filter(lambda text: not re.search(r"[_.]|^@[a-z]+$|^\W*\w+[(\[{]", text))
+
+
+@given(label=_key_labels, key=_keys)
+def test_redaction_removes_the_whole_bare_key(label: str, key: str) -> None:
+    assert redact_secrets(f"{label}{key}") == f"{label}[REDACTED]"
+    assert redact_secrets(f"x: 1 {label}{key}") == f"x: 1 {label}[REDACTED]"
+
+
+@given(password=_unpunctuated, label=_key_labels, key=_keys)
+def test_redaction_removes_a_password_and_a_key_on_one_line(
+    password: str, label: str, key: str
+) -> None:
+    assert redact_secrets(f"password: {password} {label}{key}") == (
+        f"password: [REDACTED] {label}[REDACTED]"
+    )
+
+
+@given(password=_keys.filter(lambda text: re.search("^[^|]*[A-Za-z][^|]*$", text)))
+def test_redaction_removes_a_password_in_a_table_cell(password: str) -> None:
+    assert redact_secrets(f"| **Password:** | {password} | bob |") == (
+        "| **Password:** | [REDACTED] | bob |"
     )
 
 

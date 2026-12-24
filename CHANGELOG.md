@@ -11,6 +11,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Redact labelled secrets whose label is written in Markdown (`**Password:** ...`,
   `**Password**: ...` or a label in backticks), assigned with `:=` as in Go, or paired with `=>` as
   in Ruby and PHP.
+- Redact secrets after more labels: `SECRET_KEY`, `AWS_SECRET_ACCESS_KEY`, `access_key`,
+  `encryption_key`, `passphrase`, `passcode`, `passwords`, `pwd`, and `API Key` or `Private Key` with
+  a space. Code such as `secret_key = settings.secret_key` is unchanged.
+- Redact a secret assigned to a subscript (`$config['api_key'] = '...'`), printed by PHP
+  (`[password] => ...`), passed to `define` or `setenv`, or written in a Markdown table cell after
+  its label.
+- Redact the whole of an unquoted value on a `NAME=value` or `NAME: value` line, even when it
+  contains `&`, `)` or `=`, as a Django key can.
+- Redact a quoted secret after a label with a type, such as `password: str = "..."` or
+  `const apiKey: string = "..."`.
+- Redact a quoted passphrase of plain words, such as `"correct horse battery staple"`.
+- Flag a URL whose user name or password contains a symbol, such as `https://bob:p-w1234@host`, as
+  text that may contain a secret. The password was already redacted before storage.
+- Leave `PASSWORD=${DJANGO_PASSWORD:[REDACTED]}` alone on a second pass over the stored text, which
+  redacted part of the variable name.
+- Redact more unquoted passwords whole when they contain a bracket, `&` or `;` and another field
+  follows, such as `password: Tom&Jerry99 User: bob`.
 - Redact a quoted password that ends in a label word and a separator, such as
   `password="...token:"`.
 - Redact the whole of a GitHub App token whose JWT contains `sk-`, `ghp_` or `gho_` by chance.

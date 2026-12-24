@@ -29,6 +29,10 @@ TOKENS = [
 ]
 
 
+# "wrong" and "enter" are also words in error messages
+_SEED_PHRASE = "legal wrong thank year wave sausage worth useful enter winner thank yellow"
+
+
 @pytest.mark.parametrize(("token", "marker"), TOKENS, ids=[token[:9] for token, _ in TOKENS])
 def test_bare_token_is_replaced_by_its_marker(token, marker):
     assert redact_secrets(token) == marker
@@ -64,6 +68,18 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("password: Abcdefgh12!tail@more", "password: [REDACTED]"),
         ("password: Abcdefgh12&tail", "password: [REDACTED]"),
         ("password: Passw0rd()!xyz99", "password: [REDACTED]"),
+        # A bracket that never closes is not a call
+        ("password: Pa(ssw0rd12, user: bob", "password: [REDACTED], user: bob"),
+        ("{password: Pa(ssw0rd12, user: bob}", "{password: [REDACTED], user: bob}"),
+        ("password: S3cret[9kLm, user: bob", "password: [REDACTED], user: bob"),
+        ("password: Pa(ssw0rd12, user: bob,\n", "password: [REDACTED], user: bob,\n"),
+        ("password=Pa(ssw0rd12, user=bob,\nx=1", "password=[REDACTED], user=bob,\nx=1"),
+        ("(password: Pa(ssw0rd12, user: bob,\nx: 1)", "(password: [REDACTED], user: bob,\nx: 1)"),
+        ("Passphrase: Falcon_Castle47. Next", "Passphrase: [REDACTED] Next"),
+        # A capital letter after closing punctuation does not start a field name
+        ("password: A0000)A0 user: bob", "password: [REDACTED] user: bob"),
+        ("password: A0000)A0 User: bob", "password: [REDACTED] User: bob"),
+        ("password: Tom&Jerry99 User: bob", "password: [REDACTED] User: bob"),
         # A value stops at the next label, so the secret after it is caught too
         ("token=ab$-password: fakefake1234", "token=ab$-password: [REDACTED]"),
         # A label word inside a value does not cut it
@@ -142,6 +158,89 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ('password:="abc123"', 'password:[REDACTED]"'),
         ("password:=abc1234", "password:[REDACTED]"),
         ("password:=1,000,000", "password:[REDACTED]"),
+        # Key, passphrase and pwd labels, as in Django and AWS settings
+        ("SECRET_KEY=fakefake1234", "SECRET_KEY=[REDACTED]"),
+        ("SECRET_KEY = 'django-insecure-fake1234'", "SECRET_KEY = [REDACTED]"),
+        ("SECRET_KEY = 'fakefakefake'", "SECRET_KEY = [REDACTED]"),
+        ("secret_key: P@ssw0rd!2024", "secret_key: [REDACTED]"),
+        ("AWS_SECRET_ACCESS_KEY=fake/fake+1234", "AWS_SECRET_ACCESS_KEY=[REDACTED]"),
+        ("aws_secret_access_key = fakefake1234", "aws_secret_access_key = [REDACTED]"),
+        ("export AWS_SECRET_ACCESS_KEY='fakefake1234'", "export AWS_SECRET_ACCESS_KEY=[REDACTED]"),
+        ('{"secretAccessKey": "fakefake1234"}', '{"secretAccessKey": [REDACTED]}'),
+        ("Secret Access Key: fakefake1234", "Secret Access Key: [REDACTED]"),
+        ("access_key: 'fakefake1234'", "access_key: [REDACTED]"),
+        ("SharedAccessKey=fakefake1234;x=1", "SharedAccessKey=[REDACTED];x=1"),
+        ("API Key: fakefake1234", "API Key: [REDACTED]"),
+        ("**API Key:** fakefake1234", "**API Key:** [REDACTED]"),
+        ("**Secret Key**: `fakefake1234`", "**Secret Key**: [REDACTED]"),
+        ("__Access_Key__: fakefake1234", "__Access_Key__: [REDACTED]"),
+        ("Private Key: fakefake1234", "Private Key: [REDACTED]"),
+        ("Passphrase: P@ssw0rd!2024", "Passphrase: [REDACTED]"),
+        ("Passphrase: @Fakefake123", "Passphrase: [REDACTED]"),
+        ("passcode = 'fakefake1234'", "passcode = [REDACTED]"),
+        ("passphrase: fake.123.fake", "passphrase: [REDACTED]"),
+        ("passcode = 123_456_789", "passcode = [REDACTED]"),
+        # A value that ends in a label word
+        ("Passwords: Winter2024Password", "Passwords: [REDACTED]"),
+        ("passcode: fake2024_key", "passcode: [REDACTED]"),
+        ("Passwords: summer24Secret", "Passwords: [REDACTED]"),
+        # A value that starts as a type or an algorithm does
+        ("Passphrase: Tiger<3cats>2024!", "Passphrase: [REDACTED]"),
+        ("Passphrase: Bcrypt2024", "Passphrase: [REDACTED]"),
+        # A value on the next line
+        ("AWS_SECRET_ACCESS_KEY=\nfakefake1234", "AWS_SECRET_ACCESS_KEY=\n[REDACTED]"),
+        ("SECRET_KEY=\nZmFrZWZha2UxMjM0NTY=", "SECRET_KEY=\n[REDACTED]"),
+        ("SECRET_KEY=\nfAk3=fake!1234", "SECRET_KEY=\n[REDACTED]"),
+        ("API key:\nfakeid.fakeid:fakefake1234", "API key:\n[REDACTED]"),
+        # A seed phrase may have any word in it
+        (f"Passphrase: '{_SEED_PHRASE}'", "Passphrase: [REDACTED]"),
+        ("| Password | fake22Password |", "| Password | [REDACTED] |"),
+        ("password: 'correct horse secret battery'", "password: [REDACTED]"),
+        ("secret_key:\n  fakefake1234", "secret_key:\n  [REDACTED]"),
+        ("SECRET_KEY =\n    'fakefake1234'", "SECRET_KEY =\n    [REDACTED]"),
+        ("\u017fecret: fakefake1234", "\u017fecret: [REDACTED]"),
+        ("ENCRYPTION_KEY=fakefake1234", "ENCRYPTION_KEY=[REDACTED]"),
+        ("Passwords: P@ssw0rd!2024", "Passwords: [REDACTED]"),
+        ('secret_key := "fakefake1234"', "secret_key := [REDACTED]"),
+        ("'secret_key' => 'fakefake1234'", "'secret_key' => [REDACTED]"),
+        ("SECRET_KEY=fake_secret_12", "SECRET_KEY=[REDACTED]"),
+        ("Uid=sa;Pwd=P@ssw0rd!2024;Encrypt=yes", "Uid=sa;Pwd=[REDACTED];Encrypt=yes"),
+        ("db_pwd = 'fakefake1234'", "db_pwd = [REDACTED]"),
+        ("https://example.com/j/1?pwd=fakefake1234", "https://example.com/j/1?pwd=[REDACTED]"),
+        # A Django key can contain "&", ")" and "=", which end a value elsewhere
+        ("SECRET_KEY=fake1&ab=cd)ef=#(gh)", "SECRET_KEY=[REDACTED]"),
+        ("SECRET_KEY==fake1^(ab*)cd", "SECRET_KEY=[REDACTED]"),
+        ("  SECRET_KEY: fake1&ab=cd)ef=#(gh)", "  SECRET_KEY: [REDACTED]"),
+        ("  - SECRET_KEY=fake1&ab=cd)ef", "  - SECRET_KEY=[REDACTED]"),
+        ("export DB_PASSWORD=fake1&ab=cd)ef", "export DB_PASSWORD=[REDACTED]"),
+        ("SECRET_KEY=fake1&ab=cd)ef\r\nDEBUG=1\r\n", "SECRET_KEY=[REDACTED]\r\nDEBUG=1\r\n"),
+        # A quoted passphrase of plain words
+        ("'password' => 'correct horse battery staple'", "'password' => [REDACTED]"),
+        ('Passphrase: "correct horse battery staple"', "Passphrase: [REDACTED]"),
+        # A type between the label and the value, as in Python, TypeScript, Rust and Go
+        ("password: str = 'fakefake1234'", "password: str = [REDACTED]"),
+        ('SECRET_KEY: str | None = "fakefake1234"', "SECRET_KEY: str | None = [REDACTED]"),
+        ('password: Optional[str] = "P@ssw0rd!"', "password: Optional[str] = [REDACTED]"),
+        ('const apiKey: string = "fakefake1234";', "const apiKey: string = [REDACTED];"),
+        ('const TOKEN: &str = "fakefake1234";', "const TOKEN: &str = [REDACTED];"),
+        ('const TOKEN: &\'static str = "fakefake1234";', "const TOKEN: &'static str = [REDACTED];"),
+        ('var password string = "fakefake1234"', "var password string = [REDACTED]"),
+        # Subscripts, and the output of print_r
+        ("$config['api_key'] = 'fakefake1234';", "$config['api_key'] = [REDACTED];"),
+        ('os.environ["SECRET_KEY"] = "fakefake1234"', 'os.environ["SECRET_KEY"] = [REDACTED]'),
+        ("config[:password] = 'P@ssw0rd!2024'", "config[:password] = [REDACTED]"),
+        ("    [password] => fakefake1234", "    [password] => [REDACTED]"),
+        ("    [secret_key] => P@ssw0rd!2024", "    [secret_key] => [REDACTED]"),
+        # A name and a value as two arguments
+        ("define('password', 'Fak3P@ssw0rd!');", "define('password', [REDACTED]);"),
+        ('define( "SECRET_KEY", "fakefake1234" );', 'define( "SECRET_KEY", [REDACTED] );'),
+        ('os.Setenv("DB_PASSWORD", "fakefake1234")', 'os.Setenv("DB_PASSWORD", [REDACTED])'),
+        # Table cells
+        ("| **Password:** | Fak3P@ssw0rd! |", "| **Password:** | [REDACTED] |"),
+        ("| password | fakefake1234 |", "| password | [REDACTED] |"),
+        ("| password | Fake1{[}$Fake1 |", "| password | [REDACTED] |"),
+        ("| password | fakefake1234 |\r\n| x |", "| password | [REDACTED] |\r\n| x |"),
+        ("| bob | API key | `fakefake1234` | x |", "| bob | API key | [REDACTED] | x |"),
     ],
 )
 def test_labelled_secret_is_redacted_whole(text, expected):
@@ -301,6 +400,25 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
             'password="Fake1234 **token:** "fakefake1234"',
             "password=[REDACTED] **token:** [REDACTED]",
         ),
+        # Two secrets, where one or both labels end in "key"
+        (
+            "aws_access_key='fakefake1234', aws_secret_access_key='fakefake5678'",
+            "aws_access_key=[REDACTED], aws_secret_access_key=[REDACTED]",
+        ),
+        (
+            "**API Key:** fakefake1234 **Secret Key:** fakefake5678",
+            "**API Key:** [REDACTED] **Secret Key:** [REDACTED]",
+        ),
+        ("secret:\n  secret_key: fakefake1234", "secret:\n  secret_key: [REDACTED]"),
+        (
+            'password="Fake1234 secret_key="fakefake1234"',
+            "password=[REDACTED] secret_key=[REDACTED]",
+        ),
+        ("password=S3c!secret_key: fakefake5678", "password=[REDACTED]secret_key: [REDACTED]"),
+        (
+            "| Password | fakefake1234 | Token | fakefake5678 |",
+            "| Password | [REDACTED] | Token | [REDACTED] |",
+        ),
     ],
 )
 def test_neighbouring_text_does_not_shield_a_secret(text, expected):
@@ -333,6 +451,7 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
             "Password=fakefake1234;Initial Catalog=Sales",
             "Password=[REDACTED];Initial Catalog=Sales",
         ),
+        ("Password=fakefake1234;User id=sa", "Password=[REDACTED];User id=sa"),
         (
             "password=fakefake1234;spring.datasource.url=jdbc:db://host/app",
             "password=[REDACTED];spring.datasource.url=jdbc:db://host/app",
@@ -341,10 +460,37 @@ def test_neighbouring_text_does_not_shield_a_secret(text, expected):
         (r"password=fakefake1234\nuser=bob", r"password=[REDACTED]\nuser=bob"),
         ("<td>token=fakefake1234</td><td>ok</td>", "<td>token=[REDACTED]</td><td>ok</td>"),
         ("token: EventLoopToken = x", "token: [REDACTED] = x"),
+        # A field name of several words
+        ("Password=fakefake1234;SSL Mode=Require", "Password=[REDACTED];SSL Mode=Require"),
+        ("Password=fakefake1234;Min pool size=5", "Password=[REDACTED];Min pool size=5"),
+        (r"password: fakefake1234\nUser name: bob", r"password: [REDACTED]\nUser name: bob"),
+        ("password: fakefake1234|User name: bob", "password: [REDACTED]|User name: bob"),
+        # A query string in capitals
+        ("TOKEN=fakefake1234&USER=bob&PORT=5432", "TOKEN=[REDACTED]&USER=bob&PORT=5432"),
+        # Table rows with no space around the cells, and an escaped pipe in a cell
+        ("|Password|fakefake1234|db.example.com|", "|Password|[REDACTED]|db.example.com|"),
+        ("| Password |fakefake1234|bob|", "| Password |[REDACTED]|bob|"),
+        (r"| Password | fake\|fake1234 | bob |", "| Password | [REDACTED] | bob |"),
+        ("| Password | fakefake1234;user=bob |", "| Password | [REDACTED];user=bob |"),
+        ("| Password | <kbd>fakefake1234</kbd> |", "| Password | <kbd>[REDACTED]</kbd> |"),
+        ("| API key | `fakeid:fakefake1234` |", "| API key | [REDACTED] |"),
+        ("| Password | `Fake1;x:fake` |", "| Password | [REDACTED] |"),
+        ("| Password | Fake;x:fake1234 |", "| Password | [REDACTED] |"),
+        ("| Password | <b>Fake;x:fake1234</b> |", "| Password | <b>[REDACTED]</b> |"),
+        ("|Password|Falcon_Castle47|x|", "|Password|[REDACTED]|x|"),
+        # Part of the cell is already redacted
+        ("| Password | fakefake1234[GITHUB_PAT_REDACTED] |", "| Password | [REDACTED] |"),
+        ('| Secret | s3_token="P@ss w0rd!" | x |', "| Secret | s3_token=[REDACTED] | x |"),
+        # Code after a quoted value
+        ("c['password'] = 'fakefakefake' if x else y", "c['password'] = [REDACTED] if x else y"),
+        # A shell default
+        ("SECRET_KEY=${SECRET_KEY:-changeme1}", "SECRET_KEY=${SECRET_KEY:[REDACTED]}"),
+        ("PASSWORD=${DJANGO_PASSWORD:-changeme1}", "PASSWORD=${DJANGO_PASSWORD:[REDACTED]}"),
     ],
 )
 def test_text_around_a_labelled_secret_is_kept(text, expected):
     assert redact_secrets(text) == expected
+    assert redact_secrets(expected) == expected
 
 
 @pytest.mark.parametrize(
@@ -361,6 +507,9 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "token: str|None=None",
         "password: list[str]",
         "token = f(user1)",
+        "token = f(user1, g(x))",
+        "token = f(user1,\n    x)",
+        "password: tuple[int32, str]",
         "if token==user.token&&ok:",
         '"password": {"type": "string"}',
         '{"token": "v1", "next": "v2"}',
@@ -432,6 +581,99 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         "token := sign(\n    key2,\n)",
         "password:**required**",
         "the **token**, or `token`, is optional",
+        # Names, calls and references after a label that ends in "key"
+        "secret_key = settings.secret_key",
+        "secret_key = settings.s3_secret_key",
+        "SECRET_KEY = config.SECRET_KEY_2",
+        "Client(access_key=access_key, secret_key=secret_key)",
+        "Client(access_key=s3_access_key, secret_key=s3_secret_key)",
+        "access_key: @access_key",
+        "passphrase: @passphrase",
+        "secret_key: Optional[str] = None",
+        'token: str = "client_secret"',
+        "password: str = settings.password_2",
+        "secret_key = random_alphanumeric(40)",
+        "secret_key = key[32:]",
+        'SECRET_KEY = os.environ["DJANGO_SECRET_KEY_2"]',
+        "SECRET_KEY=$DJANGO_SECRET_KEY",
+        "AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}",
+        "AWS_SECRET_ACCESS_KEY=YOUR_SECRET_ACCESS_KEY",
+        "if secret_key == other_key_2:",
+        "secret_key=>user2.secret_key",
+        "secret_key = k8s_secret_key",
+        "secret_key = ed25519_key",
+        "new S3({ accessKey: s3AccessKey, secretKey: s3SecretKey })",
+        "secretKey: config.s3?.secretKey",
+        "secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,",
+        "secretKey: Uint8Array;",
+        "pub secret_key: Option<[u8; 32]>,",
+        "token = sign(key2, user,\n    ttl)",
+        "token = sign(key2, ttl: 5,\n    x: 1\n)",
+        "secretKey: oauth2ClientSecret,",
+        # A key with no value, before the next line
+        "SECRET_KEY=\nDB_PORT=5432",
+        "ENCRYPTION_KEY=\r\nS3_BUCKET=\r\n",
+        "SECRET_KEY=\n#DB_PORT2=5432",
+        "aws_secret_access_key =\n[profile2]\n",
+        "secret_key:\n  s3_bucket: files",
+        "[password] => \n    [hostname1] => db1",
+        # Algorithms and files
+        "Encryption key: AES-256-GCM, rotated every 90 days",
+        "Passwords: argon2id with 64 MB of memory",
+        "Private key: id_ed25519",
+        "Private key: /etc/nginx/ssl/site1.key",
+        "Private key: id_ed25519.",
+        "Private key: 2048-bit RSA",
+        "| password | argon2id | memory 64MB |",
+        "|Password|required|db1|",
+        "|password|argon2id|64MB|",
+        "|API key|${API_KEY_2}|prod|",
+        "|token|parse(token2)|x|",
+        "| password | nvarchar(255) | no |",
+        "cat f | grep token | sha256sum |\n  cut -c1-8",
+        # Messages
+        '"token": "invalid token please try again"',
+        "secret: 'missing webhook signing secret'",
+        "$errors['password'] = 'Password is required';",
+        "$errors['password'] = 'Password too short';",
+        "$errors['password'] = \"Passwords don't match.\";",
+        'secret_key = "s3_secret_key"',
+        "ACCESS_KEY = 'aws_access_key_id'",
+        'access_key: "AWS_ACCESS_KEY_ID"',
+        "SECRET_KEY=get_random_v2(50)",
+        "secret_key => user2.secret_key",
+        "The API key: see the docs",
+        "**API Key:** Required. Must be at least 12 characters.",
+        "| API Key | Private key |",
+        "Passwords: hashed with bcrypt",
+        "SECRET_KEY = s3_secret_key",
+        '"EncryptionKey": "arn:aws:kms:us-east-1:123456789012:alias/aws/s3"',
+        "Get an API Key: <https://example.com/#api-access>",
+        "PWD=/home/user1/project_2",
+        "pwd = '/home/user1/project_2'",
+        "pwd = os.getcwd2()",
+        "OLDPWD=fixture_dir_2",
+        "password: 'enter the new password here'",
+        "password: 'must be at least twelve characters'",
+        # Subscripts, arguments and table cells that hold no secret
+        "colors[token] = !neutral && level > 9",
+        "params[:token] = @token_2",
+        "ids[token] = vocab_2[token]",
+        "config['password'] = $_POST['password'];",
+        'if config["password"] == other["password"]:',
+        '"pwd": "required"',
+        'params["token"] = "oauth2_token"',
+        "[password] => user_2.password",
+        "| Secret key | `S3_SECRET_KEY_2` | settings.s3_key |",
+        "| token | parse(token2) | x |",
+        "| password | required | yes |",
+        "define('TEXT_PASSWORD', 'Password');",
+        "FIELDS = ('password', 'username')",
+        "| password | varchar(255) | no |",
+        "| token | string | the session token |",
+        "| `API_KEY` | `SERVICE_API_KEYS` |",
+        "| token | 2026-01-02 | 12,345,678 |",
+        "cat token | sha256sum | cut -c1-8",
         # Slugs and file names that contain a token prefix
         "sk-learn-compatible-estimators",
         "sk-admin-panel-access-control-settings",
@@ -444,6 +686,17 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
 )
 def test_ordinary_text_is_unchanged(text):
     assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text", ['if config["password"] == other:', "if password string == other:"]
+)
+def test_comparison_with_a_variable_is_not_flagged(text):
+    assert may_contain_secrets(text) is False
+
+
+def test_url_password_with_a_symbol_is_flagged():
+    assert may_contain_secrets("https://bob:p-w1234@host/db") is True
 
 
 @pytest.mark.parametrize("text", ["password=" + "x" * 2**20, 'password="' + "x" * 2**20 + '"'])
