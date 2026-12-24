@@ -94,6 +94,11 @@ _FRAGMENTS = [
     "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n",
     "[REDACTED]",
     '"password": "',
+    "**Password:** ",
+    "`token`: ",
+    "secret := ",
+    "password => ",
+    "'api_key' => '",
     "P@ssw0rd!2024",
     'os.environ["KEY1"]',
     "&user=",
@@ -128,10 +133,37 @@ def test_redaction_removes_planted_provider_token(
     assert tail not in redact_secrets(f"{prefix} {token} {suffix}")
 
 
-@given(password=passwords)
-def test_redaction_removes_the_whole_labelled_password(password: str) -> None:
-    assert redact_secrets(f"password: {password}") == "password: [REDACTED]"
-    assert redact_secrets(f'password="{password}" next') == "password=[REDACTED] next"
+_bare_labels = st.sampled_from(
+    ["password: ", "**Password:** ", "**Password**: ", "`password`: ", "password := "]
+)
+_quoted_labels = st.sampled_from(
+    ["password=", "password := ", "password => ", "'password' => ", "**Password:** "]
+)
+
+
+@given(label=_bare_labels, password=passwords)
+def test_redaction_removes_the_whole_bare_password(label: str, password: str) -> None:
+    assert redact_secrets(f"{label}{password}") == f"{label}[REDACTED]"
+
+
+@given(label=_quoted_labels, password=passwords)
+def test_redaction_removes_the_whole_quoted_password(label: str, password: str) -> None:
+    assert redact_secrets(f'{label}"{password}" next') == f"{label}[REDACTED] next"
+
+
+# Closing punctuation can end a value when another field follows it.
+_unpunctuated = passwords.filter(lambda text: not re.search(r"[,;&|)\]}]", text))
+
+
+@given(
+    first_label=_bare_labels, first=_unpunctuated, second_label=_bare_labels, second=_unpunctuated
+)
+def test_redaction_removes_two_passwords_on_one_line(
+    first_label: str, first: str, second_label: str, second: str
+) -> None:
+    assert redact_secrets(f"{first_label}{first} {second_label}{second}") == (
+        f"{first_label}[REDACTED] {second_label}[REDACTED]"
+    )
 
 
 @given(password=passwords, planted=provider_tokens)

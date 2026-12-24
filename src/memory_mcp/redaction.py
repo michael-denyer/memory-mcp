@@ -17,8 +17,12 @@ _GITHUB_APP_TOKEN = (
 )
 
 _LABEL = r"(?i:password|passwd|secret|token|api[_-]?key|auth[_-]?token|private[_-]?key)"
-# JSON and dict literals quote the label, and JSON inside a string escapes that quote.
-_SEPARATOR = r"(?:\\?['\"])?\s*[:=]"
+# Markdown puts bold, italics or backticks around a label. They close before or after the colon.
+_MARKUP = r"[*_`]{1,4}"
+_COLON = rf":(?!=)(?:{_MARKUP}(?=\s))?"
+# JSON and dict literals quote the label, and JSON inside a string escapes that quote. Go assigns
+# with ":=", and Ruby and PHP write a pair with "=>".
+_SEPARATOR = rf"(?:\\?['\"]|{_MARKUP})?\s*(?:{_COLON}|:=|=>|=(?!>))"
 
 # Patterns that indicate potentially sensitive content - never auto-approve
 SENSITIVE_PATTERNS = (
@@ -74,8 +78,9 @@ _QUOTE = r"\\?['\"`]"
 # sees the same values as the first.
 _CLOSER = r"[,;&|)\]}'\"`]"
 _MARKER = r"\[(?:[A-Z_]+_)?REDACTED\]"
+# A Markdown field name is left out, because its markup could be part of a password.
 _NEXT_FIELD = (
-    rf"(?:(?:[\w.\-]{{1,40}}|[A-Z]\w{{0,20}}(?: \w{{1,20}}){{1,3}}){_SEPARATOR}|(?i:bearer)\s)"
+    r"(?:(?:[\w.\-]{1,40}|[A-Z]\w{0,20}(?: \w{1,20}){1,3})(?:\\?['\"])?\s*[:=]|(?i:bearer)\s)"
 )
 _NEXT_SECRET = (
     rf"(?:{_LABEL}{_SEPARATOR}(?:\s*(?:{_QUOTE}|{_MARKER})|\s+\S{{8}})"
@@ -93,7 +98,8 @@ _VALUE_END = rf"(?:[\\'\"`]|\s|\Z|{_VALUE_STOP})"
 _CODE_SUFFIX = rf"(?:\(\)|[(\[]['\"][^'\"\s]*['\"][)\],])(?:{_VALUE_END}|[.(\[])"
 
 _NOT_SECRET = (
-    r"(?<==)=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"  # comparison, home path, URL
+    # Comparison (in ":==", the first "=" belongs to ":="), home path, URL
+    r"(?<=[^:]=)=|~/|[A-Za-z][A-Za-z0-9+.\-]*://"
     r"|!?\[[^\[\]\r\n]{0,80}\]\("  # Markdown link or image
     # Already redacted, here or by a provider pattern
     rf"|\[REDACTED\]|\[[A-Z_]+_REDACTED\](?:{_VALUE_END}|@)"
@@ -147,10 +153,12 @@ _BARE_VALUE = (
     rf"(?:({_QUOTE})(?!{_quoted_rest(3)}))?(?!{_QUOTE}){_secret_start(_BARE_CHAR)}"
     rf"(?:(?:(?!{_NEXT_SECRET}){_PLAIN}){{8,}}+(?:(?={_CODE_SUFFIX})|{_TAIL}*+)|{_TAIL}++)"
 )
-# After a quoted label, a bare word is a variable name.
-_QUOTED_LABEL_VALUE = rf"(?={_QUOTE}|{_SIGN_AHEAD}{_BARE_CHAR}{{0,64}}?(?:{_SYMBOL}|[0-9]))"
+# After these, a bare word can be a secret. After any other separator, such as "=>" or the one that
+# follows a quoted label, it is a variable name.
+_PLAIN_SEPARATOR = rf"(?:(?:{_MARKUP})?\s*{_COLON}|\s*(?::=|=(?!>)))"
+_NOT_A_WORD = rf"(?=\s*(?:{_QUOTE}|{_SIGN_AHEAD}{_BARE_CHAR}{{0,64}}?(?:{_SYMBOL}|[0-9])))"
 _LABELLED_SECRET = (
-    rf"({_LABEL}(?:\\?['\"]\s*[:=]\s*{_QUOTED_LABEL_VALUE}|\s*[:=]\s*))"
+    rf"({_LABEL}(?:{_PLAIN_SEPARATOR}|{_SEPARATOR}{_NOT_A_WORD})\s*)"
     rf"(?:{_QUOTED_VALUE}|{_BARE_VALUE})"
 )
 

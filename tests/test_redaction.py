@@ -65,6 +65,8 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
         ("token=ab$-password: fakefake1234", "token=ab$-password: [REDACTED]"),
         # A label word inside a value does not cut it
         ("password: MySuperSecret= used", "password: [REDACTED] used"),
+        # Nor does punctuation that also closes a Markdown label
+        ("password: P@ssw0rd,tail*:more", "password: [REDACTED]"),
         # Quoted values run to the closing quote
         ("password='P@ssw0rd!2024'", "password=[REDACTED]"),
         ('password="Abcdefgh12 tail words"', "password=[REDACTED]"),
@@ -86,6 +88,26 @@ def test_token_is_found_after_an_escape_sequence(before, token, marker):
             r"{\"password\": \"P@ssw0rd!2024\", \"user\": \"bob\"}",
             r"{\"password\": [REDACTED], \"user\": \"bob\"}",
         ),
+        # Markdown labels, with the colon inside or outside the markup
+        ("**Password:** fakefake1234", "**Password:** [REDACTED]"),
+        ("**Password**: fakefake1234", "**Password**: [REDACTED]"),
+        ("__Password:__ fakefake1234", "__Password:__ [REDACTED]"),
+        ("`password`: fakefake1234", "`password`: [REDACTED]"),
+        ("`password:` fakefake1234", "`password:` [REDACTED]"),
+        ("- **`password`:** P@ssw0rd!2024", "- **`password`:** [REDACTED]"),
+        ("**Password:** `P@ssw0rd!2024` (staging)", "**Password:** [REDACTED] (staging)"),
+        ("**Password:** fakefakefake", "**Password:** [REDACTED]"),
+        # Go
+        ("password := fakefake1234", "password := [REDACTED]"),
+        ('password := "fakefake1234"', "password := [REDACTED]"),
+        ("password := `P@ss word 2024!`", "password := [REDACTED]"),
+        ('password:="P@ssw0rd!2024"', "password:=[REDACTED]"),
+        ("password:==P@ssw0rd!2024", "password:=[REDACTED]"),
+        # Ruby and PHP
+        ("password => 'fakefake1234'", "password => [REDACTED]"),
+        ("password => P@ssw0rd!2024", "password => [REDACTED]"),
+        ("['password' => 'fakefake1234']", "['password' => [REDACTED]]"),
+        ('{:password=>"fakefake1234"}', "{:password=>[REDACTED]}"),
     ],
 )
 def test_labelled_secret_is_redacted_whole(text, expected):
@@ -201,6 +223,47 @@ _GITHUB_PAT = "ghp_" + _BODY[:36]
             "token=fakefake1234<br>Bearer fakefakefakefakefakefake",
             "token=[REDACTED]Bearer [REDACTED]",
         ),
+        # Two secrets on one line, with a Markdown, Go, Ruby or PHP label on the second
+        (
+            "**Password:** fakefake1234 **Token:** fakefake5678",
+            "**Password:** [REDACTED] **Token:** [REDACTED]",
+        ),
+        (
+            "`password`: fakefake1234, `token`: fakefake5678",
+            "`password`: [REDACTED], `token`: [REDACTED]",
+        ),
+        (
+            "password=fakefake1234<br>**Token**: fakefake5678",
+            "password=[REDACTED]Token**: [REDACTED]",
+        ),
+        (
+            "password=fakefake1234<br>**Token:** fakefake5678",
+            "password=[REDACTED]Token:** [REDACTED]",
+        ),
+        (
+            'password := "fakefake1234"; token := "fakefake5678"',
+            "password := [REDACTED]; token := [REDACTED]",
+        ),
+        (
+            "password=P@ssw0rd!2024;token := fakefake5678",
+            "password=[REDACTED];token := [REDACTED]",
+        ),
+        (
+            "['password'=>'fakefake1234','token'=>'fakefake5678']",
+            "['password'=>[REDACTED],'token'=>[REDACTED]]",
+        ),
+        (
+            'password => "Fake1234 token => "fakefake1234"',
+            "password => [REDACTED] token => [REDACTED]",
+        ),
+        (
+            'password := "Fake1234 token := "fakefake1234"',
+            "password := [REDACTED] token := [REDACTED]",
+        ),
+        (
+            'password="Fake1234 **token:** "fakefake1234"',
+            "password=[REDACTED] **token:** [REDACTED]",
+        ),
     ],
 )
 def test_neighbouring_text_does_not_shield_a_secret(text, expected):
@@ -284,12 +347,29 @@ def test_text_around_a_labelled_secret_is_kept(text, expected):
         '{"client_secret": client_secret,}',
         '{"token": self.token}',
         '{"token": get_token()}',
+        "password:=$DB_PASSWORD",
+        "TOKEN := $(shell cat token.txt)",
+        "'password'=>$password,",
+        "'password' => env('DB_PASSWORD'),",
+        ":password => ENV.fetch('DB_PASSWORD')",
+        "`password` = settings.password",
+        # Short words, and the JavaScript arrow
+        "secret := foo",
+        "token => user",
+        "tokens.map(token => token.value)",
+        "tokens.filter(token => isExpired(token))",
         'token = re.sub("([.,!?()])", r" \\1", token)',
         # Numbers, paths and Markdown
         "cost per token: $0.000015",
         "max_token: 1,000,000",
         "token: u64::MAX",
         "Store the token:\n\n![diagram](img.png)",
+        "**token**: see the docs",
+        "**Token:** see the docs",
+        "`token`: see the docs",
+        "**Password:** **required**",
+        "password:**required**",
+        "the **token**, or `token`, is optional",
         # Slugs and file names that contain a token prefix
         "sk-learn-compatible-estimators",
         "sk-admin-panel-access-control-settings",
